@@ -1,12 +1,98 @@
 <?php
 
-class ControllerExtensionModuleApimodule extends Controller
-{
+class ControllerExtensionModuleApimodule extends Controller {
     private $API_VERSION = 2;
 
-    public function getVersion()
-    {
+    private $get_site_info_url = 'https://check.pinta.com.ua/api/site';
+    private $get_access_token_url = 'https://check.pinta.com.ua/api/auth';
+    private $increment_push_count_url = 'https://check.pinta.com.ua/api/site/push';
+    private $get_push_limit_url = 'https://check.pinta.com.ua/api/site/push';
+
+    public function __construct($registry) {
+        parent::__construct($registry);
+        $this->load->model('extension/module/apimodule');
+    }
+
+    public function getVersion() {
         return $this->API_VERSION;
+    }
+
+    // catalog/controller/module/apimodule/*/before
+    public function routerIndex(&$route, &$args) {
+        $route = 'extension/' . $route;
+    }
+
+    // catalog/model/checkout/order/addOrderHistory/after
+    public function afterAoh(&$route, &$args, &$output) {
+        if (!empty($args) && (count($args) >= 2)) {
+            $order_id = $args[0];
+            if (count($this->model_extension_module_apimodule->getOrderHistory($order_id)) == 1) {
+                $order = $this->model_extension_module_apimodule->getOrderFindById($order_id);
+                $total = $this->currency->format($order['total'], $order['currency_code'], $order['currency_value']);
+                $body = 'You have a new order! ' . $total;
+
+                $this->sendNotifications([
+                    'action' => 'place_new_order',
+                    'body' => $body,
+                    'data' => [
+                        'order_id' => $order_id,
+                        'total' => $total,
+                        'currency_code' => $order['currency_code'],
+                        'site_url' => $this->getBaseUrl()
+                    ]
+                ]);
+            } else {
+                $order = $this->model_checkout_order->getOrder($order_id);
+                $body = $order['order_status'];
+
+                $this->sendNotifications([
+                    'action' => 'order_status_changed',
+                    'body' => $body,
+                    'data' => [
+                        'order_id' => $order_id,
+                        'order_status_id' => $order['order_status'],
+                        'site_url' => $this->getBaseUrl()
+                    ]
+                ]);
+            }
+        }
+    }
+
+    // catalog/model/account/customer/addCustomer/after
+    public function afterAddCustomer(&$route, &$args, &$output) {
+        if (!empty($output)) {
+            $customer_id = (int) $output;
+            $customer = $this->model_account_customer->getCustomer($customer_id);
+            $body = $customer['firstname'];
+
+            $this->sendNotifications([
+                'action' => 'new_customer',
+                'body' => $body,
+                'data' => [
+                    'customer_id' => $customer_id,
+                    'customer_firstname' => $customer['firstname'],
+                    'site_url' => $this->getBaseUrl()
+                ]
+            ]);
+        }
+    }
+
+    // catalog/model/catalog/review/addReview/after
+    public function afterAddReview(&$route, &$args, &$output) {
+        $product_id = $args[0];
+        $this->load->model('catalog/product');
+        $product = $this->model_catalog_product->getProduct($product_id);
+        $body = $product['name'];
+
+        $this->sendNotifications([
+            'action' => 'new_review',
+            'body' => $body,
+            'data' => [
+                'product_id' => $product_id,
+                'product_name' => $product['name'],
+                'site_url' => $this->getBaseUrl()
+            ]
+        ]);
     }
 
     /**
@@ -112,11 +198,10 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-
-        $error = $this->valid();
+        $error = $this->valid('', 'sale/order');
         if ($error != null) {
 
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
 
@@ -130,9 +215,10 @@ class ControllerExtensionModuleApimodule extends Controller
 
         $this->load->model('extension/module/apimodule');
 
+//        var_export($_REQUEST['filter']);
+//        die();
         if (isset($_REQUEST['filter'])) {
-
-            $orders = $this->model_extension_module_apimodule->getOrders(array('filter' => $_REQUEST['filter'], 'page' => $page, 'limit' => $limit));
+            $orders = $this->model_extension_module_apimodule->getOrders(['filter' => $_REQUEST['filter'], 'page' => $page, 'limit' => $limit]);
         } elseif (isset($_REQUEST['platform']) && $_REQUEST['platform'] == 'android') {
             $filter = [];
             if (isset($_REQUEST['order_status_id'])) {
@@ -152,26 +238,24 @@ class ControllerExtensionModuleApimodule extends Controller
                 $filter['max_price'] = $this->model_extension_module_apimodule->getMaxOrderPrice();
             }
 
-
             $filter['date_min'] = $_REQUEST['date_min'];
             $filter['date_max'] = $_REQUEST['date_max'];
 
-            $orders = $this->model_extension_module_apimodule->getOrders(array('filter' => $filter, 'page' => $page, 'limit' => $limit));
+            $orders = $this->model_extension_module_apimodule->getOrders(['filter' => $filter, 'page' => $page, 'limit' => $limit]);
 
         } else {
-            $orders = $this->model_extension_module_apimodule->getOrders(array('page' => $page, 'limit' => $limit));
+            $orders = $this->model_extension_module_apimodule->getOrders(['page' => $page, 'limit' => $limit]);
         }
         $response = [];
         $orders_to_response = [];
 
         $currency = $this->model_extension_module_apimodule->getUserCurrency();
-        if(empty($currency)){
+        if (empty($currency)) {
             $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
         }
         $response['currency_code'] = $currency;
 
         foreach ($orders->rows as $order) {
-
             $data['order_number'] = $order['order_id'];
             $data['order_id'] = $order['order_id'];
             if (isset($order['firstname']) && isset($order['lastname'])) {
@@ -185,7 +269,6 @@ class ControllerExtensionModuleApimodule extends Controller
             $data['date_added'] = $order['date_added'];
             $data['currency_code'] = $order['currency_code'];
             $orders_to_response[] = $data;
-
         }
 
         $response['total_quantity'] = $orders->quantity;
@@ -201,6 +284,902 @@ class ControllerExtensionModuleApimodule extends Controller
         $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $response, 'status' => true]));
         return;
     }
+
+
+    /**
+     * @return void
+     */
+    public function getReview()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('', 'catalog/review');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $product_id = $_REQUEST['product_id'];
+
+        $this->load->model('extension/module/apimodule');
+        $reviews = $this->model_extension_module_apimodule->getReviewComment($product_id);
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $reviews
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getOption()
+    {
+
+        ini_set('display_errors', 1); ini_set('display_startup_errors', 1); error_reporting(E_ALL);
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $value = $_REQUEST['value'];
+
+        if(isset($option_id)) {
+            $option_id = $_REQUEST['option_value_id'];
+        } else {
+//            $option_id = '';
+        }
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getOption($value,$option_id = null);
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getCustomerGroup()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getCustomerGroups();
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getStore()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getStores();
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getCountry()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getCountries();
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function setZone()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $id_country = $_REQUEST['country_id'];
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getZone($id_country);
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getClient()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('', 'customer/customer');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $client_info = $_REQUEST['store_id'];
+
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getClientStore($client_info);
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getCurrency()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid();
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getCurrency();
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getProducts()
+    {
+
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('', 'catalog/product');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $client_info = $_REQUEST['store_id'];
+
+
+        $this->load->model('extension/module/apimodule');
+        $option = $this->model_extension_module_apimodule->getProd($client_info);
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $option
+                ]
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getMethodPayment()
+    {
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('', 'sale/order');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $this->load->language('checkout/checkout');
+
+        // Totals
+        $totals = array();
+        $taxes = $this->cart->getTaxes();
+        $total = 0;
+
+        // Because __call can not keep var references so we put them into an array.
+        $total_data = array(
+            'totals' => &$totals,
+            'taxes'  => &$taxes,
+            'total'  => &$total
+        );
+
+        $this->load->model('setting/extension');
+
+        $sort_order = array();
+
+        $results = $this->model_setting_extension->getExtensions('total');
+
+        foreach ($results as $key => $value) {
+            $sort_order[$key] = $this->config->get('total_' . $value['code'] . '_sort_order');
+        }
+
+        array_multisort($sort_order, SORT_ASC, $results);
+
+
+        foreach ($results as $result) {
+            if ($this->config->get('total_' . $result['code'] . '_status')) {
+                $this->load->model('extension/total/' . $result['code']);
+
+                // We have to put the totals in an array so that they pass by reference.
+                $this->{'model_extension_total_' . $result['code']}->getTotal($total_data);
+            }
+        }
+
+        // Payment Methods
+        $method_data = array();
+
+        $this->load->model('setting/extension');
+
+        $results = $this->model_setting_extension->getExtensions('payment');
+
+        $recurring = $this->cart->hasRecurringProducts();
+
+        foreach ($results as $result) {
+
+
+
+            $this->load->model('extension/payment/' . $result['code']);
+            $address = array();
+
+            $method = $this->{'model_extension_payment_' . $result['code']}->getMethod($address, $total);
+
+            if ($method) {
+
+                $method_data[] = $method;
+            }
+        }
+
+
+        $sort_order = array();
+
+        foreach ($method_data as $key => $value) {
+
+            $sort_order[$key] = $value['sort_order'];
+        }
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $method_data
+                ]
+            ]
+        ));
+
+    }
+
+
+    /**
+     * @return void
+     */
+    public function getMethodShipping()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('', 'sale/order');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $this->load->language('checkout/checkout');
+
+
+        // Shipping Methods
+        $method_data = array();
+
+        $this->load->model('setting/extension');
+
+        $results = $this->model_setting_extension->getExtensions('shipping');
+
+        foreach ($results as $result) {
+
+            $this->load->model('extension/shipping/' . $result['code']);
+
+            $quote = $this->{'model_extension_shipping_' . $result['code']}->getQuote($this->session->data['shipping_address']);
+
+
+
+
+
+
+            $method_data[] = $quote['quote']['flat'];
+
+
+        }
+
+//        var_dump($method_data);
+//        die();
+
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>
+                    $method_data
+
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function addReview()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('catalog/review');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $data = $_REQUEST['data'];
+
+
+        $this->load->model('extension/module/apimodule');
+        $new_review = $this->model_extension_module_apimodule->addReview($data);
+
+
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>
+                    $new_review
+
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function editReview()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $error = $this->valid('catalog/review');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+
+        $data = $_REQUEST['data'];
+        $review_id = $_REQUEST['review_id'];
+
+
+
+        $this->load->model('extension/module/apimodule');
+        $new_review = $this->model_extension_module_apimodule->editReview($review_id,$data);
+        // $this->model_catalog_review->editReview($this->request->get['review_id'], $this->request->post);
+
+
+
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>
+                    $new_review
+
+            ]
+        ));
+    }
+
+
+    /**
+     * @return void
+     */
+    public function newOrder()
+    {
+
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        // Auth check moved to the top: every other endpoint checks valid() before doing
+        // anything, but this one used to insert the order (and its comment, via historyorder())
+        // first and only check the token afterwards - an unauthenticated caller could already
+        // create a real order before the check ever ran.
+        $error = $this->valid('sale/order');
+        if ($error != null) {
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false]));
+            return;
+        }
+
+        $this->load->model('checkout/order');
+
+        $order_data = array();
+        $totals = array();
+
+        $order_data['invoice_prefix'] = $this->config->get('config_invoice_prefix');
+        $order_data['store_id'] = $this->config->get('config_store_id');
+        $order_data['store_name'] = $this->config->get('config_name');
+
+        if ($order_data['store_id']) {
+            $order_data['store_url'] = $this->config->get('config_url');
+        } else {
+            if ($this->request->server['HTTPS']) {
+                $order_data['store_url'] = HTTPS_SERVER;
+            } else {
+                $order_data['store_url'] = HTTP_SERVER;
+            }
+        }
+
+        $this->load->model('account/customer');
+
+        $order_customer = $_REQUEST['client'];
+
+        $order_customer_data = $_REQUEST['client'];
+
+
+
+        if (isset($order_customer_data)) {
+            $customer_info = $this->model_account_customer->getCustomer($order_customer['customer_id']);
+
+
+
+            if(isset($customer_info)) {
+                $order_data['customer_id'] = $customer_info['customer_id'];
+                $order_data['customer_group_id'] = $customer_info['customer_group_id'];
+                $order_data['firstname'] = $customer_info['firstname'];
+                $order_data['lastname'] = $customer_info['lastname'];
+                $order_data['email'] = $customer_info['email'];
+                $order_data['telephone'] = $customer_info['telephone'];
+                $order_data['custom_field'] = json_decode($customer_info['custom_field'], true);
+            } else {
+                $order_data['customer_id'] = $order_customer['customer_id'];
+                $order_data['customer_group_id'] = $order_customer['customer_group_id'];
+                $order_data['firstname'] = $order_customer['firstname'];
+                $order_data['lastname'] = $order_customer['lastname'];
+                $order_data['email'] = $order_customer['email'];
+                $order_data['telephone'] = $order_customer['telephone'];
+                $order_data['custom_field'] = json_decode($order_customer['custom_field'], true);
+            }
+
+        } elseif (isset($this->session->data['guest'])) {
+            $order_data['customer_id'] = 0;
+            $order_data['customer_group_id'] = $this->session->data['guest']['customer_group_id'];
+            $order_data['firstname'] = $this->session->data['guest']['firstname'];
+            $order_data['lastname'] = $this->session->data['guest']['lastname'];
+            $order_data['email'] = $this->session->data['guest']['email'];
+            $order_data['telephone'] = $this->session->data['guest']['telephone'];
+            $order_data['custom_field'] = $this->session->data['guest']['custom_field'];
+        }
+
+
+
+        $payment_data = $_REQUEST['payment'];
+
+        $order_data['payment_firstname'] = $payment_data['payment_firstname'];
+        $order_data['payment_lastname'] = $payment_data['payment_lastname'];
+        $order_data['payment_company'] = $payment_data['payment_company'];
+        $order_data['payment_address_1'] = $payment_data['payment_address_1'];
+        $order_data['payment_address_2'] = $payment_data['payment_address_2'];
+        $order_data['payment_city'] = $payment_data['payment_address_2'];
+        $order_data['payment_postcode'] = $payment_data['payment_postcode'];
+        $order_data['payment_zone'] = $payment_data['payment_zone'];
+        $order_data['payment_zone_id'] = $payment_data['payment_zone_id'];
+        $order_data['payment_country'] = $payment_data['payment_country'];
+        $order_data['payment_country_id'] = $payment_data['payment_country_id'];
+        $order_data['payment_address_format'] = $payment_data['payment_address_format'];
+        $order_data['payment_custom_field'] = (isset($this->session->data['payment_address']['custom_field']) ? $this->session->data['payment_address']['custom_field'] : array());
+
+
+        if (isset($payment_data['payment_method'])) {
+            $order_data['payment_method'] = $payment_data['payment_method'];
+        } else {
+            $order_data['payment_method'] = '';
+        }
+
+        if (isset($pyment_order['payment_code'])) {
+            $order_data['payment_code'] = $pyment_order['payment_code'];
+        } else {
+            $order_data['payment_code'] = '';
+        }
+
+        $shipping_order = $_REQUEST['shipping'];
+
+
+
+        if (isset($shipping_order)) {
+            $order_data['shipping_firstname'] = $shipping_order['shipping_firstname'];
+            $order_data['shipping_lastname'] = $shipping_order['shipping_lastname'];
+            $order_data['shipping_company'] = $shipping_order['shipping_company'];
+            $order_data['shipping_address_1'] = $shipping_order['shipping_address_1'];
+            $order_data['shipping_address_2'] = $shipping_order['shipping_address_2'];
+            $order_data['shipping_city'] = $shipping_order['shipping_city'];
+            $order_data['shipping_postcode'] = $shipping_order['shipping_postcode'];
+            $order_data['shipping_zone'] = $shipping_order['shipping_zone'];
+            $order_data['shipping_zone_id'] = $shipping_order['shipping_zone_id'];
+            $order_data['shipping_country'] = $shipping_order['shipping_country'];
+            $order_data['shipping_country_id'] = $shipping_order['shipping_country_id'];
+            $order_data['shipping_address_format'] = $shipping_order['shipping_address_format'];
+            $order_data['shipping_custom_field'] = $shipping_order['shipping_custom_field'];
+
+            if (isset($shipping_order['shipping_method'])) {
+                $order_data['shipping_method'] = $shipping_order['shipping_method'];
+            } else {
+                $order_data['shipping_method'] = '';
+            }
+
+            if (isset($shipping_order['shipping_code'])) {
+                $order_data['shipping_code'] = $shipping_order['shipping_code'];
+            } else {
+                $order_data['shipping_code'] = '';
+            }
+        } else {
+            $order_data['shipping_firstname'] = '';
+            $order_data['shipping_lastname'] = '';
+            $order_data['shipping_company'] = '';
+            $order_data['shipping_address_1'] = '';
+            $order_data['shipping_address_2'] = '';
+            $order_data['shipping_city'] = '';
+            $order_data['shipping_postcode'] = '';
+            $order_data['shipping_zone'] = '';
+            $order_data['shipping_zone_id'] = '';
+            $order_data['shipping_country'] = '';
+            $order_data['shipping_country_id'] = '';
+            $order_data['shipping_address_format'] = '';
+            $order_data['shipping_custom_field'] = array();
+            $order_data['shipping_method'] = '';
+            $order_data['shipping_code'] = '';
+        }
+
+        $order_product = array();
+
+        $order_product['products'] = $_REQUEST['products'];
+
+        //  $order_products = json_decode($order_product, true);
+
+//        var_dump(json_decode($order_product, true));
+//
+//        var_dump($order_product);
+
+
+//        foreach ($order_product['products'] as $key => $product) {
+//            foreach ($product['option'] as $option) {
+//
+//
+//                $option_data[] = array(
+//                    'product_option_id'       => $option['product_option_id'],
+//                    'product_option_value_id' => $option['product_option_value_id'],
+//                    'option_id'               => $option['option_id'],
+//                    'option_value_id'         => $option['option_value_id'],
+//                    'name'                    => $option['name'],
+//                    'value'                   => $option['value'],
+//                    'type'                    => $option['type']
+//                );
+//            }
+//
+////            $order_product['product'][] = array(
+////                'product_id' => $product['product_id'],
+////                'name'       => $product['name'],
+////                'model'      => $product['model'],
+////                'option'     => $option_data,
+////                'download'   => $product['download'],
+////                'quantity'   => $product['quantity'],
+////                'subtract'   => $product['subtract'],
+////                'price'      => $product['price'],
+////                'total'      => $product['total'],
+////                'tax'        => $this->tax->getTax($product['price'], $product['tax_class_id']),
+////                'reward'     => $product['reward']
+////            );
+//
+//
+//        }
+        $order_data['products'] = $_REQUEST['products'];
+//        var_dump($order_data['products']);
+//        die();
+
+
+        // Gift Voucher
+        $order_data['vouchers'] = array();
+
+        if (!empty($this->session->data['vouchers'])) {
+            foreach ($this->session->data['vouchers'] as $voucher) {
+                $order_data['vouchers'][] = array(
+                    'description'      => $voucher['description'],
+                    'code'             => token(10),
+                    'to_name'          => $voucher['to_name'],
+                    'to_email'         => $voucher['to_email'],
+                    'from_name'        => $voucher['from_name'],
+                    'from_email'       => $voucher['from_email'],
+                    'voucher_theme_id' => $voucher['voucher_theme_id'],
+                    'message'          => $voucher['message'],
+                    'amount'           => $voucher['amount']
+                );
+            }
+        }
+
+        $order_data['comment'] = $_REQUEST['comment'];
+
+        $sub_total = $_REQUEST['total'] - $_REQUEST['total_ship'];
+
+
+        $totals[0] = [
+            'code' => 'sub_total',
+            'title' => 'Sub-Total',
+            'value' => $sub_total,
+            'sort_order' => 1
+        ];
+
+        $totals[1] = [
+            'code' => 'shipping',
+            'title' => 'Flat Shipping Rate',
+            'value' => $_REQUEST['total_ship'],
+            'sort_order' => 3
+        ];
+
+        $totals[2] = [
+            'code' => 'total',
+            'title' => 'Total',
+            'value' => $_REQUEST['total'],
+            'sort_order' => 9
+        ];
+
+
+        $order_data['totals'] = $totals;
+        $order_data['total'] = $_REQUEST['total'];
+
+
+        if (isset($this->request->cookie['tracking'])) {
+            $order_data['tracking'] = $this->request->cookie['tracking'];
+
+            $subtotal = $this->cart->getSubTotal();
+
+            // Affiliate
+            $affiliate_info = $this->model_account_customer->getAffiliateByTracking($this->request->cookie['tracking']);
+
+            if ($affiliate_info) {
+                $order_data['affiliate_id'] = $affiliate_info['customer_id'];
+                $order_data['commission'] = ($subtotal / 100) * $affiliate_info['commission'];
+            } else {
+                $order_data['affiliate_id'] = 0;
+                $order_data['commission'] = 0;
+            }
+
+            // Marketing
+            $this->load->model('checkout/marketing');
+
+            $marketing_info = $this->model_checkout_marketing->getMarketingByCode($this->request->cookie['tracking']);
+
+            if ($marketing_info) {
+                $order_data['marketing_id'] = $marketing_info['marketing_id'];
+            } else {
+                $order_data['marketing_id'] = 0;
+            }
+        } else {
+            $order_data['affiliate_id'] = 0;
+            $order_data['commission'] = 0;
+            $order_data['marketing_id'] = 0;
+            $order_data['tracking'] = '';
+        }
+
+        $order_data['order_status_id'] = $_REQUEST['status_id'];
+        $order_data['language_id'] = $this->config->get('config_language_id');
+        $order_data['currency_id'] = $this->currency->getId($this->session->data['currency']);
+        $order_data['currency_code'] = $this->session->data['currency'];
+        $order_data['currency_value'] = $this->currency->getValue($this->session->data['currency']);
+        $order_data['ip'] = $this->request->server['REMOTE_ADDR'];
+
+        if (!empty($this->request->server['HTTP_X_FORWARDED_FOR'])) {
+            $order_data['forwarded_ip'] = $this->request->server['HTTP_X_FORWARDED_FOR'];
+        } elseif (!empty($this->request->server['HTTP_CLIENT_IP'])) {
+            $order_data['forwarded_ip'] = $this->request->server['HTTP_CLIENT_IP'];
+        } else {
+            $order_data['forwarded_ip'] = '';
+        }
+
+        if (isset($this->request->server['HTTP_USER_AGENT'])) {
+            $order_data['user_agent'] = $this->request->server['HTTP_USER_AGENT'];
+        } else {
+            $order_data['user_agent'] = '';
+        }
+
+        if (isset($this->request->server['HTTP_ACCEPT_LANGUAGE'])) {
+            $order_data['accept_language'] = $this->request->server['HTTP_ACCEPT_LANGUAGE'];
+        } else {
+            $order_data['accept_language'] = '';
+        }
+
+
+
+
+
+
+        $order_info = $this->model_extension_module_apimodule->addOrder($order_data);
+
+        $data_history = [
+            'order_id' => $order_info,
+            'order_status_id' => $order_data['order_status_id'],
+            'notify' => 0,
+            'comment' => $order_data['comment'],
+            'date_added' => date("Y-m-d H:i:s"),
+        ];
+
+
+        $add_hisory_order = $this->model_extension_module_apimodule->historyorder($data_history);
+
+        $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'status' => true,
+                'response' =>[
+                    'attributes' => $order_info,
+                    'history' => $add_hisory_order,
+                ]
+            ]
+        ));
+    }
+
+
+
 
     /**
      * @api {post} index.php?route=module/apimodule/getorderinfo  Order Info
@@ -280,10 +1259,9 @@ class ControllerExtensionModuleApimodule extends Controller
         if (isset($_REQUEST['order_id']) && $_REQUEST['order_id'] != '') {
             $id = $_REQUEST['order_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'sale/order');
             if ($error != null) {
-
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
 
@@ -323,13 +1301,10 @@ class ControllerExtensionModuleApimodule extends Controller
                 $data['statuses'] = $statuses;
                 $data['currency_code'] = $order[0]['currency_code'];
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not found order with id = ' . $id, 'status' => false]));
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -378,10 +1353,9 @@ class ControllerExtensionModuleApimodule extends Controller
         if (isset($_REQUEST['order_id']) && $_REQUEST['order_id'] != '') {
             $id = $_REQUEST['order_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'sale/order');
             if ($error != null) {
-
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
 
@@ -389,16 +1363,22 @@ class ControllerExtensionModuleApimodule extends Controller
             $order = $this->model_extension_module_apimodule->getOrderById($id);
 
 
+
+//var_dump($data);
+//die();
             if (count($order) > 0) {
-
                 $data['shipping_address'] = '';
-
+//                var_dump($order);
+//                die();
                 if (isset($order[0]['payment_method']) && $order[0]['payment_method'] != '') {
                     $data['payment_method'] = $order[0]['payment_method'];
                 }
                 if (isset($order[0]['shipping_method']) && $order[0]['shipping_method'] != '') {
                     $data['shipping_method'] = $order[0]['shipping_method'];
                 }
+
+//                var_dump();
+//                die();
                 if (isset($order[0]['shipping_address_1']) && $order[0]['shipping_address_1'] != '') {
                     $data['shipping_address'] .= $order[0]['shipping_address_1'];
                 }
@@ -416,14 +1396,10 @@ class ControllerExtensionModuleApimodule extends Controller
                 }
 
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
-
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not found order with id = ' . $id, 'status' => false]));
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -508,28 +1484,24 @@ class ControllerExtensionModuleApimodule extends Controller
      */
     public function orderhistory()
     {
-
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
         if (isset($_REQUEST['order_id']) && $_REQUEST['order_id'] != '') {
             $id = $_REQUEST['order_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'sale/order');
             if ($error != null) {
-
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
 
             $this->load->model('extension/module/apimodule');
             $statuses = $this->model_extension_module_apimodule->getOrderHistory($id);
 
-            $data = array();
+            $data = [];
             $response = [];
             if (count($statuses) > 0) {
-
                 for ($i = 0; $i < count($statuses); $i++) {
-
                     $data['name'] = $statuses[$i]['name'];
                     $data['order_status_id'] = $statuses[$i]['order_status_id'];
                     $data['date_added'] = $statuses[$i]['date_added'];
@@ -541,13 +1513,10 @@ class ControllerExtensionModuleApimodule extends Controller
                 $response['statuses'] = $statuses;
 
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $response, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not found any statuses for order with id = ' . $id, 'status' => false]));
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -563,7 +1532,6 @@ class ControllerExtensionModuleApimodule extends Controller
      *
      * @apiSuccess {Array[]}   response                           Array with content response.
      * @apiSuccess {Number}    version                            Current API version.
-     * @apiSuccess {Bool}      status                             Response status.
      *
      * @apiSuccess {Array[]}   response.products                  Array of products.
      * @apiSuccess {String}    response.products.name             Name of the product.
@@ -580,6 +1548,14 @@ class ControllerExtensionModuleApimodule extends Controller
      * @apiSuccess {String}    response.products.options.option_value_name Option value name.
      * @apiSuccess {String}    response.products.options.language_id       Language id of options and option values.
      *
+     * @apiSuccess {Array[]}   response.products.attributes                        Array of of the product attributes.
+     * @apiSuccess {String}    response.products.attributes.attribute_group_id     Attribute group id.
+     * @apiSuccess {String}    response.products.attributes.name                   Attribute name.
+     * @apiSuccess {Array[]}   response.products.attributes.attribute              Product attributes.
+     * @apiSuccess {String}    response.products.attributes.attribute.attribute_id Attribute id.
+     * @apiSuccess {String}    response.products.attributes.attribute.name         Attribute name.
+     * @apiSuccess {String}    response.products.attributes.attribute.text         Attribute text.
+     *
      * @apiSuccess {Array[]}   response.total_order_price                  The array with a list of prices.
      * @apiSuccess {Number}    response.total_order_price.total_discount     The amount of the discount for the order.
      * @apiSuccess {Number}    response.total_order_price.total_price        Sum of product's prices.
@@ -587,10 +1563,12 @@ class ControllerExtensionModuleApimodule extends Controller
      * @apiSuccess {Number}    response.total_order_price.total              Total order sum.
      * @apiSuccess {String}    response.total_order_price.currency_code      Currency of the order.
      *
+     * @apiSuccess {Bool}      status                             Response status.
+     *
      * @apiSuccessExample Success-Response:
      *     HTTP/1.1 200 OK {
      *      "response": {
-     *              "products": [ {
+     *              "products": [{
      *                  "image" : "http://opencart/image/catalog/demo/htc_touch_hd_1.jpg",
      *                  "name" : "HTC Touch HD",
      *                  "model" : "Product 1",
@@ -615,6 +1593,19 @@ class ControllerExtensionModuleApimodule extends Controller
      *                          "option_value_id": "48",
      *                          "option_value_name": "Large",
      *                          "option_name": "Size"
+     *                      }
+     *                  ],
+     *                  "attributes": [
+     *                      {
+     *                          "attribute_group_id": "4",
+     *                          "name": "Технические",
+     *                          "attribute": [
+     *                              {
+     *                                  "attribute_id": "5",
+     *                                  "name": "Аккумулятор русская версия",
+     *                                  "text": "5555 часиков"
+     *                              }
+     *                          ]
      *                      }
      *                  ]
      *              },
@@ -657,73 +1648,71 @@ class ControllerExtensionModuleApimodule extends Controller
         if (isset($_REQUEST['order_id']) && $_REQUEST['order_id'] != '') {
             $id = $_REQUEST['order_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'sale/order');
             if ($error != null) {
-
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
 
             $this->load->model('extension/module/apimodule');
             $products = $this->model_extension_module_apimodule->getOrderProducts($id);
 
+
+
             $this->load->model('catalog/product');
 
-            if (count($products) > 0) {
-                $data = array();
+            if (count($products)) {
+                $data = [];
                 $total_discount_sum = 0;
                 $a = 0;
                 $this->load->model('tool/image');
                 for ($i = 0; $i < count($products); $i++) {
-
-                    if ($products[$i]['image'] && $products[$i]['image'] != '') {
+                    if (!empty($products[$i]['image'])) {
                         $image = $this->model_tool_image->resize($products[$i]['image'], 200, 200);
                         $product['image'] = !empty($image) ? $image : "";
                     }
-                    if (isset($products[$i]['name']) && $products[$i]['name'] != '') {
+                    if (!empty($products[$i]['name'])) {
                         $product['name'] = strip_tags(htmlspecialchars_decode($products[$i]['name']));
                     }
-                    if (isset($products[$i]['model']) && $products[$i]['model'] != '') {
+                    if (!empty($products[$i]['model'])) {
                         $product['model'] = $products[$i]['model'];
                     }
-                    if (isset($products[$i]['quantity']) && $products[$i]['quantity'] != '') {
-                        $product['quantity'] = number_format($products[$i]['quantity'], 2, '.', '');
+                    if (!empty($products[$i]['quantity'])) {
+                        $product['quantity'] = $products[$i]['quantity'];
                     }
-                    if (isset($products[$i]['price']) && $products[$i]['price'] != '') {
-                        //$product['price'] = number_format($products[$i]['price'], 2, '.', '');
-
+                    if (!is_null($products[$i]['price'])) {
                         $currency = $this->model_extension_module_apimodule->getUserCurrency();
-                        if(empty($currency)){
+                        if (empty($currency)) {
                             $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
                         }
                         $product['price'] = $this->calculatePriceProduct($products[$i]['price'], $products[$i]['tax_class_id'], $currency);
                     }
                     $product['product_id'] = $products[$i]['product_id'];
 
-                    $discount_price = $this->model_extension_module_apimodule->getProductDiscount($products[$i]['product_id'], $products[$i]['quantity']);
+                    $discount_price = null;
+                    if (!is_null($products[$i]['discount'])) {
+                        $discount_price = $products[$i]['discount'];
+                    }
+                    if (!is_null($products[$i]['special'])) {
+                        $discount_price = $products[$i]['special'];
+                    }
+                    if (!is_null($discount_price)) {
+                        $product['discount_price'] = $discount_price;
+                        $discount = $products[$i]['price'] - $discount_price;
+                        $product['discount'] = sprintf('%.2F%%', $discount * 100 / $products[$i]['price']);
+                        $total_discount_sum += $discount * $products[$i]['quantity'];
+                    }
 
-                    if (isset($discount_price['price']) && $discount_price['price'] != '') {
-                        $product['discount_price'] = $discount_price['price'];
-                        $discount = (($products[$i]['price']) - $discount_price['price']) / ($products[$i]['price']);
-                        $product['discount'] = ($discount * 100) . '%';
-                        $discount_sum = ($products[$i]['price'] - $discount_price['price']) * $products[$i]['quantity'];
-                    } else {
-                        $discount_sum = 0;
+                    $a += ($products[$i]['price'] * $products[$i]['quantity']);
+
+                    if (isset($products[$i]['value'])){
+                        $shipping_price = $products[$i]['value'];
+                    }else{
+                        $shipping_price = 0;
                     }
 
 
-                    if ($i > 0) {
-                        $a = $a + ($products[$i]['price'] * $products[$i]['quantity']);
-                        if (isset($discount_price['price']) && $discount_price['price'] != '') {
-                            $total_discount_sum = $total_discount_sum + ($products[$i]['price'] * $products[$i]['quantity']);
-                        }
-                    } else {
-                        $a = $products[$i]['price'] * $products[$i]['quantity'];
-                        $total_discount_sum = $discount_sum;
-                    }
-                    $shipping_price = $products[$i]['value'];
-
-                    $product_options = $this->model_extension_module_apimodule->getProductOptionsByID($products[$i]['product_id']);
+                    $product_options = $this->model_extension_module_apimodule->getProductOptionsByID($_REQUEST['order_id']);
 
                     $attributes = $this->model_catalog_product->getProductAttributes($products[$i]['product_id']);
                     $product['options'] = $product_options;
@@ -732,27 +1721,21 @@ class ControllerExtensionModuleApimodule extends Controller
                     $data['products'][] = $product;
                 }
 
-                $data['total_order_price'] = array(
-                    'total_discount' => $total_discount_sum,
-                    'total_price' => $a,
-                    'shipping_price' => +number_format($shipping_price, 2, '.', ''),
-                    'total' => $a + $shipping_price,
+                $data['total_order_price'] = [
+                    'total_discount' => sprintf('%.2F', round($total_discount_sum, 2, PHP_ROUND_HALF_EVEN)),
+                    'total_price' => sprintf('%.2F', round($a, 2, PHP_ROUND_HALF_EVEN)),
+                    'shipping_price' => sprintf('%.2F', round($shipping_price, 2, PHP_ROUND_HALF_EVEN)),
+                    'total' => sprintf('%.2F', round($a + $shipping_price, 2, PHP_ROUND_HALF_EVEN)),
                     'currency_code' => $products[0]['currency_code']
-                );
-
+                ];
 
                 $this->response->addHeader('Content-Type: application/json; charset=utf-8');
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not found any products in order with id = ' . $id, 'status' => false]));
-
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
-
         }
     }
 
@@ -786,10 +1769,9 @@ class ControllerExtensionModuleApimodule extends Controller
     {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('sale/order');
         if ($error != null) {
-
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
 
@@ -805,18 +1787,12 @@ class ControllerExtensionModuleApimodule extends Controller
             $this->load->model('extension/module/apimodule');
             $data = $this->model_extension_module_apimodule->ChangeOrderDelivery($address, $city, $order_id);
             if ($data) {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not change address', 'status' => false]));
-
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
-
         }
     }
 
@@ -860,10 +1836,9 @@ class ControllerExtensionModuleApimodule extends Controller
     {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('sale/order');
         if ($error != null) {
-
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
 
@@ -878,9 +1853,7 @@ class ControllerExtensionModuleApimodule extends Controller
 
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
-
         }
         return;
     }
@@ -895,6 +1868,7 @@ class ControllerExtensionModuleApimodule extends Controller
      * @apiParam {String} password                                User's  password.
      * @apiParam {String} device_token                            User's device's token for firebase notifications.
      * @apiParam {String} os_type                                 Type of the user's device's OS android or ios.
+     * @apiParam {String} device_name                             Name of the user's device.
      *
      * @apiSuccess {Array[]}   response                           Array with content response.
      * @apiSuccess {Number}    version                            Current API version.
@@ -920,54 +1894,76 @@ class ControllerExtensionModuleApimodule extends Controller
      */
     public function login()
     {
-
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-
         $this->load->model('extension/module/apimodule');
 
-
-        if (!isset($this->request->post['username']) || !isset($this->request->post['password'])) {
+        if (!isset($this->request->post['username']) || !isset($this->request->post['password']) || !is_string($this->request->post['username']) || !is_string($this->request->post['password'])) {
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified a user name or password.', 'status' => false]));
             return;
         } else {
+            $retry = $this->model_extension_module_apimodule->loginBegin($this->request->post['username'], isset($this->request->server['REMOTE_ADDR']) ? $this->request->server['REMOTE_ADDR'] : '');
+            if ($retry > 0) {
+                header('Retry-After: ' . $retry);
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Too many login attempts, try again later', 'error_code' => 'too_many_attempts', 'retry_after' => $retry, 'status' => false]));
+                return;
+            }
             $user = $this->model_extension_module_apimodule->checkLogin($this->request->post['username'], $this->request->post['password']);
             if (!isset($user['user_id'])) {
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Incorrect username or password', 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Incorrect username or password', 'error_code' => 'invalid_credentials', 'status' => false]));
                 return;
             }
         }
 
-        if (isset($this->request->post['device_token']) && $this->request->post['device_token'] != '' &&
-            isset($this->request->post['os_type']) && $this->request->post['os_type'] != ''
-        ) {
-            $devices = $this->model_extension_module_apimodule->getUserDevices($user['user_id']);
-            $matches = 0;
-            foreach ($devices as $device) {
-                if ($this->request->post['device_token'] == $device['device_token']) {
-                    $matches++;
-                }
-            }
+        $this->model_extension_module_apimodule->loginSucceeded($this->request->post['username']);
 
-            if ($matches == 0) {
-                $this->model_extension_module_apimodule->setUserDeviceToken($user['user_id'], $_REQUEST['device_token'], $_REQUEST['os_type']);
-            }
+        $token = $this->model_extension_module_apimodule->issueToken($user['user_id']);
+
+        $this->response->setOutput(
+            json_encode(['version' => $this->API_VERSION, 'response' => ['token' => $token, 'expires_in' => $this->model_extension_module_apimodule->tokenTtlDays() * 86400], 'status' => true])
+        );
+    }
+
+    /**
+     * @api {post} index.php?route=module/apimodule/pair  Exchange a pairing code for a token
+     * @apiName  Pair
+     * @apiDescription  The app scanned the QR from the module settings page; the one-time pairing code is exchanged for the
+     *                  long-lived API token of that admin (single use, 10 minutes, rate limited). See docs/mobile-pairing-api.md.
+     * @apiGroup Auth
+     *
+     * @apiParam {String} code         one-time pairing code from the QR.
+     * @apiParam {String} [device_name] device model shown in the admin list of connections.
+     */
+    public function pair()
+    {
+        header("Access-Control-Allow-Origin: *");
+        $this->response->addHeader('Content-Type: application/json');
+
+        $this->load->model('extension/module/apimodule');
+        $out = function ($a) {
+            $this->response->setOutput(json_encode(array_merge(['version' => $this->API_VERSION], $a)));
+        };
+
+        if (!isset($this->request->post['code']) || !is_string($this->request->post['code']) || $this->request->post['code'] === '') {
+            return $out(['error' => 'You have not specified a pairing code.', 'error_code' => 'pairing_invalid', 'status' => false]);
         }
-
-
-        $token = $this->model_extension_module_apimodule->getUserToken($user['user_id']);
-        if (!isset($token['token'])) {
-            $token = md5(mt_rand());
-            $this->model_extension_module_apimodule->setUserToken($user['user_id'], $token);
+        $ip = isset($this->request->server['REMOTE_ADDR']) ? $this->request->server['REMOTE_ADDR'] : '';
+        $device = isset($this->request->post['device_name']) && is_string($this->request->post['device_name']) ? $this->request->post['device_name'] : '';
+        $r = $this->model_extension_module_apimodule->exchangePairingCode($this->request->post['code'], $ip, $device);
+        if (!$r['ok']) {
+            $msgs = ['pairing_invalid' => 'Unknown pairing code.', 'pairing_expired' => 'The pairing code has expired, create a new one.', 'pairing_used' => 'The pairing code was already used, create a new one.', 'too_many_attempts' => 'Too many attempts, try again later'];
+            if ($r['code'] !== 'too_many_attempts') { // a flood must not grow the log
+                $this->log->write('Mobile pairing refused (' . $r['code'] . ') from ' . $ip);
+            }
+            if ($r['code'] === 'too_many_attempts') {
+                header('Retry-After: ' . $r['retry']);
+                return $out(['error' => $msgs[$r['code']], 'error_code' => $r['code'], 'retry_after' => $r['retry'], 'status' => false]);
+            }
+            return $out(['error' => $msgs[$r['code']], 'error_code' => $r['code'], 'status' => false]);
         }
-        $token = $this->model_extension_module_apimodule->getUserToken($user['user_id']);
-
-        $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
-            'response' => ['token' => $token['token']],
-            'status' => true]));
-
-
+        $this->log->write('Mobile pairing: admin user ' . $r['user_id'] . ' paired "' . $r['device'] . '" from ' . $ip);
+        $out(['response' => ['token' => $r['token'], 'expires_in' => $this->model_extension_module_apimodule->tokenTtlDays() * 86400], 'status' => true]);
     }
 
     /**
@@ -999,24 +1995,24 @@ class ControllerExtensionModuleApimodule extends Controller
      *     }
      *
      */
-    public function deletedevicetoken()
-    {
-        header("Access-Control-Allow-Origin: *");
-        $this->response->addHeader('Content-Type: application/json');
-        if (isset($_REQUEST['old_token'])) {
-            $this->load->model('extension/module/apimodule');
+    // public function deletedevicetoken()
+    // {
+    //     header("Access-Control-Allow-Origin: *");
+    //     $this->response->addHeader('Content-Type: application/json');
+    //     if (isset($_REQUEST['old_token'])) {
+    //         $this->load->model('extension/module/apimodule');
 
-            $deleted = $this->model_extension_module_apimodule->findUserToken($_REQUEST['old_token']);
-            if (count($deleted) != 0) {
-                $this->model_extension_module_apimodule->deleteUserDeviceToken($_REQUEST['old_token']);
-                $this->response->setOutput(json_encode(['response' => ['version' => $this->API_VERSION, 'status' => true]]));
-            } else {
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not find your token', 'status' => false]));
-            }
-        } else {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
-        }
-    }
+    //         $deleted = $this->model_extension_module_apimodule->findUserToken($_REQUEST['old_token']);
+    //         if (count($deleted) != 0) {
+    //             $this->model_extension_module_apimodule->deleteUserDeviceToken($_REQUEST['old_token']);
+    //             $this->response->setOutput(json_encode(['response' => ['version' => $this->API_VERSION, 'status' => true]]));
+    //         } else {
+    //             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not find your token', 'status' => false]));
+    //         }
+    //     } else {
+    //         $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
+    //     }
+    // }
 
     /**
      * @api {post} index.php?route=module/apimodule/updatedevicetoken  Update user device token
@@ -1046,110 +2042,24 @@ class ControllerExtensionModuleApimodule extends Controller
      *     }
      *
      */
-    public function updatedevicetoken()
-    {
-        header("Access-Control-Allow-Origin: *");
-        $this->response->addHeader('Content-Type: application/json');
-        if (isset($_REQUEST['old_token']) && isset($_REQUEST['new_token'])) {
-            $this->load->model('extension/module/apimodule');
-            $updated = $this->model_extension_module_apimodule->updateUserDeviceToken($_REQUEST['old_token'], $_REQUEST['new_token']);
-            if (count($updated) != 0) {
-                $this->response->setOutput(json_encode(['response' => ['version' => $this->API_VERSION, 'status' => true]]));
-            } else {
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
-                    'error' => 'Can not find your token',
-                    'status' => false]));
-            }
-        } else {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
-        }
-    }
-
-    public function sendNotifications($route, $output)
-    {
-
-        header("Access-Control-Allow-Origin: *");
-        $id = $output[0];
-        $registrationIds = array();
-        $this->load->model('extension/module/apimodule');
-        $devices = $this->model_extension_module_apimodule->getUserDevices();
-        $ids = [];
-
-        foreach ($devices as $device) {
-            if (strtolower($device['os_type']) == 'ios') {
-                $ids['ios'][] = $device['device_token'];
-            } else {
-                $ids['android'][] = $device['device_token'];
-            }
-        }
-
-        $this->load->model('extension/module/apimodule');
-        $order = $this->model_extension_module_apimodule->getOrderFindById($id);
-
-        $msg = array(
-            'body' => $this->currency->format($order['total'], $order['currency_code'], $order['currency_value']),
-            'title' => "http://" . $_SERVER['HTTP_HOST'],
-            'vibrate' => 1,
-            'sound' => 1,
-            'priority' => 'high',
-            'new_order' => [
-                'order_id' => $id,
-                'total' => $this->currency->format($order['total'], $order['currency_code'], $order['currency_value']),
-                'currency_code' => $order['currency_code'],
-                'site_url' => "http://" . $_SERVER['HTTP_HOST'],
-            ],
-            'event_type' => 'new_order'
-        );
-
-        $msg_android = array(
-
-            'new_order' => [
-                'order_id' => $id,
-                'total' => $this->currency->format($order['total'], $order['currency_code'], $order['currency_value']),
-                'currency_code' => $order['currency_code'],
-                'site_url' => "http://" . $_SERVER['HTTP_HOST'],
-            ],
-            'event_type' => 'new_order'
-        );
-
-        foreach ($ids as $k => $mas):
-            if ($k == 'ios') {
-                $fields = array
-                (
-                    'registration_ids' => $ids[$k],
-                    'notification' => $msg,
-                );
-            } else {
-                $fields = array
-                (
-                    'registration_ids' => $ids[$k],
-                    'data' => $msg_android
-                );
-            }
-            $this->sendCurl($fields);
-
-        endforeach;
-    }
-
-    private function sendCurl($fields)
-    {
-        $API_ACCESS_KEY = 'AAAAlhKCZ7w:APA91bFe6-ynbVuP4ll3XBkdjar_qlW5uSwkT5olDc02HlcsEzCyGCIfqxS9JMPj7QeKPxHXAtgjTY89Pv1vlu7sgtNSWzAFdStA22Ph5uRKIjSLs5z98Y-Z2TCBN3gl2RLPDURtcepk';
-        $headers = array
-        (
-            'Authorization: key=' . $API_ACCESS_KEY,
-            'Content-Type: application/json'
-        );
-
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, 'https://fcm.googleapis.com/fcm/send');
-        curl_setopt($ch, CURLOPT_POST, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($fields));
-        curl_exec($ch);
-        curl_close($ch);
-    }
+    // public function updatedevicetoken()
+    // {
+    //     header("Access-Control-Allow-Origin: *");
+    //     $this->response->addHeader('Content-Type: application/json');
+    //     if (isset($_REQUEST['old_token']) && isset($_REQUEST['new_token'])) {
+    //         $this->load->model('extension/module/apimodule');
+    //         $updated = $this->model_extension_module_apimodule->updateUserDeviceToken($_REQUEST['old_token'], $_REQUEST['new_token']);
+    //         if (count($updated) != 0) {
+    //             $this->response->setOutput(json_encode(['response' => ['version' => $this->API_VERSION, 'status' => true]]));
+    //         } else {
+    //             $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
+    //                 'error' => 'Can not find your token',
+    //                 'status' => false]));
+    //         }
+    //     } else {
+    //         $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
+    //     }
+    // }
 
     /**
      * @api {post} index.php?route=module/apimodule/statistic  getDashboardStatistic
@@ -1226,33 +2136,29 @@ class ControllerExtensionModuleApimodule extends Controller
     {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('', 'report/statistics');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         $this->load->model('extension/module/apimodule');
 
         if (isset($_REQUEST['filter']) && $_REQUEST['filter'] != '') {
-            $clients = $this->model_extension_module_apimodule->getTotalCustomers(array('filter' => $_REQUEST['filter']));
-            $orders = $this->model_extension_module_apimodule->getTotalOrders(array('filter' => $_REQUEST['filter']));
+            $clients = $this->model_extension_module_apimodule->getTotalCustomers(['filter' => $_REQUEST['filter']]);
+            $orders = $this->model_extension_module_apimodule->getTotalOrders(['filter' => $_REQUEST['filter']]);
 
             if ($clients === false || $orders === false) {
-
                 $this->response->setOutput(json_encode(['error' => 'Unknown filter set', 'status' => false]));
                 return;
-
             } else {
                 $clients_for_time = [];
                 $orders_for_time = [];
                 if ($_REQUEST['filter'] == 'month') {
-
                     $hours = range(1, 30);
                     for ($i = 1; $i <= 30; $i++) {
                         $b = 0;
                         $o = 0;
                         foreach ($clients as $value) {
-
                             $day = strtotime($value['date_added']);
                             $day = date("d", $day);
 
@@ -1263,7 +2169,6 @@ class ControllerExtensionModuleApimodule extends Controller
                         $clients_for_time[] = $b;
 
                         foreach ($orders as $value) {
-
                             $day = strtotime($value['date_added']);
                             $day = date("d", $day);
 
@@ -1280,7 +2185,6 @@ class ControllerExtensionModuleApimodule extends Controller
                         $b = 0;
                         $o = 0;
                         foreach ($clients as $value) {
-
                             $hour = strtotime($value['date_added']);
                             $hour = date("H", $hour);
 
@@ -1291,7 +2195,6 @@ class ControllerExtensionModuleApimodule extends Controller
                         $clients_for_time[] = $b;
 
                         foreach ($orders as $value) {
-
                             $day = strtotime($value['date_added']);
                             $day = date("H", $day);
 
@@ -1300,28 +2203,26 @@ class ControllerExtensionModuleApimodule extends Controller
                             }
                         }
                         $orders_for_time[] = $o;
-
                     }
-
                 } elseif ($_REQUEST['filter'] == 'week') {
-                    $start = new DateTime( date('Y-m-d') );
-                    $start->modify( '-6 day' );
-                    $end = new DateTime( date('Y-m-d') );
-                    $end->modify( '+1 day' );
+                    $start = new DateTime(date('Y-m-d'));
+                    $start->modify('-6 day');
+                    $end = new DateTime(date('Y-m-d'));
+                    $end->modify('+1 day');
 
                     $interval = new DateInterval('P1D');
-                    $daterange = new DatePeriod($start, $interval ,$end);
+                    $daterange = new DatePeriod($start, $interval, $end);
 
-                    foreach( $daterange as $date ){
+                    foreach ($daterange as $date) {
                         $countClients = 0;
                         $countOrders = 0;
                         $hours[] = (int)$date->format("d");
                         $currentDay = $date->format("d");
 
-                        foreach ( $clients as $value ) {
+                        foreach ($clients as $value) {
                             $date = strtotime($value['date_added']);
                             $dateOrder = date("d", $date);
-                            if ($dateOrder == $currentDay ) {
+                            if ($dateOrder == $currentDay) {
                                 $countClients++;
                             }
                         }
@@ -1344,7 +2245,6 @@ class ControllerExtensionModuleApimodule extends Controller
                         $b = 0;
                         $o = 0;
                         foreach ($clients as $value) {
-
                             $date = strtotime($value['date_added']);
 
                             $f = date("m", $date);
@@ -1356,7 +2256,6 @@ class ControllerExtensionModuleApimodule extends Controller
                         $clients_for_time[] = $b;
 
                         foreach ($orders as $val) {
-
                             $day = strtotime($val['date_added']);
                             $day = date("m", $day);
 
@@ -1377,14 +2276,13 @@ class ControllerExtensionModuleApimodule extends Controller
 
             // $data['total_sales'] = number_format($sale_total, 2, '.', '');
             $currency = $this->model_extension_module_apimodule->getUserCurrency();
-            if(empty($currency)){
+            if (empty($currency)) {
                 $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
             }
             $data['currency_code'] = $currency;
             $data['total_sales'] = $this->calculatePrice($sale_total, $currency);
 
-            $sale_year_total = $this->model_extension_module_apimodule->getTotalSales(array('this_year' => true));
-
+            $sale_year_total = $this->model_extension_module_apimodule->getTotalSales(['this_year' => true]);
 
             $data['sale_year_total'] = number_format($sale_year_total, 2, '.', '');
             $orders_total = $this->model_extension_module_apimodule->getTotalOrders();
@@ -1393,38 +2291,57 @@ class ControllerExtensionModuleApimodule extends Controller
             $data['clients_total'] = $clients_total[0]['COUNT(*)'];
             //$data['currency_code'] = $this->model_extension_module_apimodule->getDefaultCurrency();
 
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
-
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Missing some params', 'status' => false]));
-
         }
     }
 
+    private $auth = array('ok' => false, 'http' => 401, 'code' => 'unauthorized', 'error' => 'You need to be logged!');
 
-    private function valid()
+    private function valid($modify = '', $access = '')
     {
+        $this->load->model('extension/module/apimodule');
+        $this->auth = $this->model_extension_module_apimodule->authenticateToken(isset($_REQUEST['token']) ? $_REQUEST['token'] : '', $modify, $access);
+        if ($this->auth['ok']) {
+            return null;
+        }
+        return $this->auth['error'];
+    }
 
-        if (!isset($_REQUEST['token']) || $_REQUEST['token'] == '') {
-            $error = 'You need to be logged!';
-        } else {
-            $this->load->model('extension/module/apimodule');
-            $tokens = $this->model_extension_module_apimodule->getTokens();
-            if (count($tokens) > 0) {
-                foreach ($tokens as $token) {
-                    if ($_REQUEST['token'] == $token['token']) {
-                        return null;
-                    } else {
-                        $error = 'Your token is no longer relevant!';
-                    }
-                }
-            } else {
-                $error = 'You need to be logged!';
+    /**
+     * Stores uploaded product images: type from the real image header (getimagesize) (jpg/png/gif/webp only), random server-side name,
+     * max 5 MB, files carrying PHP tags are dropped. The client-supplied name is never used.
+     */
+    private function saveUploadedImages()
+    {
+        $images = array();
+        if (empty($_FILES['image']) || !is_array($_FILES['image'])) {
+            return $images;
+        }
+        $f = $_FILES['image'];
+        $types = array('image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp');
+        $dir = DIR_IMAGE . 'catalog/';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+        }
+        $tmps = (array)$f['tmp_name'];
+        $errs = (array)$f['error'];
+        foreach ($tmps as $k => $tmp) {
+            if (!is_string($tmp) || (isset($errs[$k]) && $errs[$k] !== UPLOAD_ERR_OK) || !is_uploaded_file($tmp) || filesize($tmp) > 5 * 1024 * 1024) {
+                continue;
+            }
+            $info = @getimagesize($tmp);
+            $mime = $info ? $info['mime'] : '';
+            if (!isset($types[$mime]) || preg_match('/<\?(php|=)/i', file_get_contents($tmp))) {
+                continue;
+            }
+            $name = 'mobile-' . bin2hex(function_exists('random_bytes') ? random_bytes(8) : openssl_random_pseudo_bytes(8)) . '.' . $types[$mime];
+            if (move_uploaded_file($tmp, $dir . $name)) {
+                $images[] = 'catalog/' . $name;
             }
         }
-        return $error;
+        return $images;
     }
 
     /**
@@ -1485,10 +2402,9 @@ class ControllerExtensionModuleApimodule extends Controller
     {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('', 'customer/customer');
         if ($error != null) {
-
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
 
@@ -1512,7 +2428,7 @@ class ControllerExtensionModuleApimodule extends Controller
 
         $this->load->model('extension/module/apimodule');
 
-        $clients = $this->model_extension_module_apimodule->getClients(array('page' => $page, 'limit' => $limit, 'order' => $order, 'fio' => $fio));
+        $clients = $this->model_extension_module_apimodule->getClients(['page' => $page, 'limit' => $limit, 'order' => $order, 'fio' => $fio]);
         $response = [];
         if (count($clients) > 0) {
             //$currency = $this->model_extension_module_apimodule->getDefaultCurrency();
@@ -1527,18 +2443,15 @@ class ControllerExtensionModuleApimodule extends Controller
                 }
 
                 $currency = $this->model_extension_module_apimodule->getUserCurrency();
-                if(empty($currency)){
+                if (empty($currency)) {
                     $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
                 }
                 $data['total'] = $this->calculatePrice($client['sum'], $currency);
                 $data['quantity'] = $client['quantity'];
                 $data['currency_code'] = $currency;
                 $clients_to_response[] = $data;
-
             }
             $response['clients'] = $clients_to_response;
-
-
         } else {
             $response['clients'] = [];
         }
@@ -1602,10 +2515,10 @@ class ControllerExtensionModuleApimodule extends Controller
         if (isset($_REQUEST['client_id']) && $_REQUEST['client_id'] != '') {
             $id = $_REQUEST['client_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'customer/customer');
             if ($error != null) {
 
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
 
@@ -1627,20 +2540,20 @@ class ControllerExtensionModuleApimodule extends Controller
                     $data['telephone'] = $client['telephone'];
                 }
 
-                $data['total'] = number_format($client['sum'], 2, '.', '');
+                // $data['total'] = number_format($client['sum'], 2, '.', '');
+
+                $data['total'] = $this->currency->format($client['sum'], $currency_code);
+
                 $data['quantity'] = $client['quantity'];
                 $data['currency_code'] = $currency_code;
                 $data['completed'] = $client['completed'];
                 $data['cancelled'] = $client['cancelled'];
 
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $data, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'Can not found client with id = ' . $id, 'status' => false]));
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -1707,29 +2620,13 @@ class ControllerExtensionModuleApimodule extends Controller
         if (isset($_REQUEST['client_id']) && $_REQUEST['client_id'] != '') {
             $id = $_REQUEST['client_id'];
 
-            $error = $this->valid();
+            $error = $this->valid('', 'customer/customer');
             if ($error != null) {
-
-                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+                $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
                 return;
             }
-            if (isset($_REQUEST['sort']) && $_REQUEST['sort'] != '') {
-                switch ($_REQUEST['sort']) {
-                    case 'date_added':
-                        $sort = 'date_added';
-                        break;
-                    case 'total':
-                        $sort = 'total';
-                        break;
-                    case 'completed':
-                        $sort = 'completed';
-                        break;
-                    case 'cancelled':
-                        $sort = 'cancelled';
-                        break;
-                    default:
-                        $sort = 'date_added';
-                }
+            if (!empty($_REQUEST['sort']) && in_array($_REQUEST['sort'], ['total', 'completed', 'cancelled'])) {
+                $sort = $_REQUEST['sort'];
             } else {
                 $sort = 'date_added';
             }
@@ -1737,11 +2634,17 @@ class ControllerExtensionModuleApimodule extends Controller
             $this->load->model('extension/module/apimodule');
             $orders = $this->model_extension_module_apimodule->getClientOrders($id, $sort);
             $currency_code = $this->model_extension_module_apimodule->getDefaultCurrency();
+
+
+
             if (count($orders) > 0) {
                 foreach ($orders as $order) {
                     $data['order_id'] = $order['order_id'];
                     $data['order_number'] = $order['order_id'];
-                    $data['total'] = number_format($order['total'], 2, '.', '');
+                    // $data['total'] = number_format($order['total'], 2, '.', '');
+                    $data['total'] = $this->currency->format($order['total'], $currency_code, ($order['currency_value'] ?? null));
+
+
                     $data['date_added'] = $order['date_added'];
                     $data['currency_code'] = $currency_code;
                     if (isset($order['name'])) {
@@ -1755,13 +2658,10 @@ class ControllerExtensionModuleApimodule extends Controller
                 $response['orders'] = $to_response;
 
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $response, 'status' => true]));
-
             } else {
-
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => ['orders' => []], 'status' => true]));
             }
         } else {
-
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -1835,10 +2735,9 @@ class ControllerExtensionModuleApimodule extends Controller
     {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('', 'catalog/product');
         if ($error != null) {
-
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         if (isset($_REQUEST['page']) && (int)$_REQUEST['page'] != 0 && (int)$_REQUEST['limit'] != 0 && isset($_REQUEST['limit'])) {
@@ -1853,9 +2752,16 @@ class ControllerExtensionModuleApimodule extends Controller
         } else {
             $name = '';
         }
+
+        if (isset($_REQUEST['store_id']) && $_REQUEST['store_id'] != '') {
+            $store_id = $_REQUEST['store_id'];
+        } else {
+            $store_id = '';
+        }
+
         $to_response = [];
         $this->load->model('extension/module/apimodule');
-        $products = $this->model_extension_module_apimodule->getProductsList($page, $limit, $name);
+        $products = $this->model_extension_module_apimodule->getProductsList($page, $limit, $name, $store_id);
 
         foreach ($products as $product) {
             $data['product_id'] = $product['product_id'];
@@ -1868,23 +2774,18 @@ class ControllerExtensionModuleApimodule extends Controller
             } else {
                 $data['image'] = '';
             }
-            //$data['price'] = number_format($product['price'], 2, '.', '');
-
+            $data['price'] = number_format($product['price'], 2, '.', '');
 
             $currency = $this->model_extension_module_apimodule->getUserCurrency();
-            if(empty($currency)){
+            if (empty($currency)) {
                 $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
             }
-            $data['price'] = $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency);
-
-
-
-
+            //$data['price'] = $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency);
             $data['name'] = strip_tags(htmlspecialchars_decode($product['name']));
             $data['currency_code'] = $this->model_extension_module_apimodule->getDefaultCurrency();
             $product_categories = $this->model_extension_module_apimodule->getProductCategoriesMain($product['product_id']);
-            $categories = array();
-            foreach ($product_categories as $pc){
+            $categories = [];
+            foreach ($product_categories as $pc) {
                 $categories[] = $pc['name'];
             }
             $data['category'] = htmlspecialchars_decode(implode(', ', $categories));
@@ -1918,7 +2819,7 @@ class ControllerExtensionModuleApimodule extends Controller
      * @apiSuccess {String}   response.description              Detail description of the product.
      * @apiSuccess {String}   response.currency_code            Default currency of the shop.
      * @apiSuccess {String}   response.price                    Price of the product.
-     * @apiSuccess {String}   response.status_name              Status name ( Enabled / Disabled )
+     * @apiSuccess {String}   response.status_name              Status name (Enabled / Disabled)
      *
      * @apiSuccess {Array[]}  response.images                   Array of the images of the product.
      * @apiSuccess {String}   response.images.image             Image Link.
@@ -2024,9 +2925,9 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-        $error = $this->valid();
+        $error = $this->valid('', 'catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         if (isset($_REQUEST['product_id']) && (int)$_REQUEST['product_id'] != 0) {
@@ -2044,13 +2945,13 @@ class ControllerExtensionModuleApimodule extends Controller
                 //$response['description'] = $product['description'];
                 $response['description'] = html_entity_decode($product['description'], ENT_QUOTES, 'UTF-8');
                 $currency = $this->model_extension_module_apimodule->getUserCurrency();
-                if(empty($currency)){
+                if (empty($currency)) {
                     $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
                 }
                 $response['currency_code'] = $currency;
-                //$response['price'] = $this->calculatePrice($product['price'], $currency);
+                $response['price'] = $this->calculatePrice($product['price'], $currency);
 
-                $response['price'] = $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency);
+                // $response['price'] = $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency);
 
                 $this->load->model('tool/image');
                 $product_img = $this->model_extension_module_apimodule->getProductImages($id);
@@ -2079,8 +2980,11 @@ class ControllerExtensionModuleApimodule extends Controller
 
                 $response['categories'] = $product_categories;
 
-                $product_options = $this->model_extension_module_apimodule->getProductOptionsByID($id);
-                $response['options'] = $product_options;
+                $option_id = $_GET['option_value'] ?? null;
+                // $product_options = $this->model_extension_module_apimodule->getProductOptionsByID($id);
+                $option = $this->model_extension_module_apimodule->getOption($id,$option_id);
+
+                $response['options'] = $option;
 
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => $response, 'status' => true]));
             } else {
@@ -2127,9 +3031,9 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-        $error = $this->valid();
+        $error = $this->valid('catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         if (!empty($_REQUEST['quantity']) && !empty($_REQUEST['product_id'])) {
@@ -2214,28 +3118,17 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-        $error = $this->valid();
+        $error = $this->valid('catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
-                'error' => $error,
-                'status' => false]));
+            $this->response->setOutput(json_encode([
+                'version' => $this->API_VERSION,
+                'error' => $error, 'error_code' => $this->auth['code'],
+                'status' => false,
+            ]));
             return;
         }
 
-        $new_images = array();
-        $server = HTTPS_SERVER ? HTTPS_SERVER : HTTP_SERVER;
-
-        $images = [];
-
-        if(!empty($_FILES)){
-            foreach ($_FILES['image']['name'] as $key => $name) {
-                $tmp_name = $_FILES['image']["tmp_name"][$key];
-
-                if (move_uploaded_file($tmp_name, DIR_IMAGE."catalog/$name")){
-                    $images[] = "catalog/$name";
-                }
-            }
-        }
+        $images = $this->saveUploadedImages();
 
         if (isset($_REQUEST['name']) && isset($_REQUEST['categories'])) {
 
@@ -2256,7 +3149,7 @@ class ControllerExtensionModuleApimodule extends Controller
 
             if (isset($_REQUEST['price'])) {
                 $currency = $this->model_extension_module_apimodule->getUserCurrency();
-                if(empty($currency)){
+                if (empty($currency)) {
                     $currency = $this->model_extension_module_apimodule->getDefaultCurrency();
                 }
                 $this->load->model('localisation/currency');
@@ -2265,7 +3158,7 @@ class ControllerExtensionModuleApimodule extends Controller
                 if (isset($_REQUEST['product_id'])) {
                     $product = $this->model_extension_module_apimodule->getProductsByID($_REQUEST['product_id']);
                     if (!empty($product)) {
-                        if ( $_REQUEST['price'] == $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency) ) {
+                        if ($_REQUEST['price'] == $this->calculatePriceProduct($product['price'], $product['tax_class_id'], $currency)) {
                             $data['price_old'] = true;
                         }
                     }
@@ -2273,54 +3166,57 @@ class ControllerExtensionModuleApimodule extends Controller
 
                 $price = (float)$_REQUEST['price']/(float)$result['value'];
                 $data['price'] = $price;
-            }else{
+            } else {
                 $data['price'] = 0;
             }
 
             $data['model'] = "";
-            if ( isset($_REQUEST['model']) ) {
+            if (isset($_REQUEST['model'])) {
                 $data['model'] = $_REQUEST['model'];
             }
 
             $data['sku'] = '';
-            if ( isset($_REQUEST['sku']) ) {
+            if (isset($_REQUEST['sku'])) {
                 $data['sku'] = $_REQUEST['sku'];
             }
 
             $data['quantity'] = 0;
-            if ( isset($_REQUEST['quantity']) ) {
+            if (isset($_REQUEST['quantity'])) {
                 $data['quantity'] = $_REQUEST['quantity'];
             }
 
             $data['status'] = 0;
-            if ( isset($_REQUEST['status']) ) {
+            if (isset($_REQUEST['status'])) {
                 $data['status'] = $_REQUEST['status'];
             }
 
             $data['stock_status_id'] = 7;
-            if ( isset($_REQUEST['substatus']) ) {
+            if (isset($_REQUEST['substatus'])) {
                 $data['stock_status_id'] = $_REQUEST['substatus'];
             }
 
-            if ( !empty($_REQUEST['categories']) ) {
+            if (!empty($_REQUEST['categories'])) {
                 $data['product_category'] = $_REQUEST['categories'];
             }
 
-            if ( !empty($_REQUEST['options']) ){
+//            var_dump($_REQUEST['options']);
+//            die();
+
+            if (!empty($_REQUEST['options'])) {
                 $data['product_option'] = $_REQUEST['options'];
             }
 
-            if ( !empty($_REQUEST['attributes']) ){
+            if (!empty($_REQUEST['attributes'])) {
                 $data['product_attribute'] = $_REQUEST['attributes'];
             }
 
-            if ( !empty($_REQUEST['product_id']) ) {
+            if (!empty($_REQUEST['product_id'])) {
                 $product_id = $_REQUEST['product_id'];
                 $data['product_image'] = $images;
                 $this->model_extension_module_apimodule->editProduct($product_id,$data);
             } else {
                 $data['product_id'] = 0;
-                if(!empty($images[0])){
+                if (!empty($images[0])) {
                     $data['image'] = $images[0];
                     unset($images[0]);
                 }
@@ -2358,7 +3254,6 @@ class ControllerExtensionModuleApimodule extends Controller
                 'status' => false]));
         }
     }
-
 
     /**
      * @api {post} index.php?route=module/apimodule/productAttributes  List product attributes
@@ -2430,10 +3325,10 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-        $error = $this->valid();
+        $error = $this->valid('', 'catalog/product');
         if ($error != null) {
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION,
-                'error' => $error,
+                'error' => $error, 'error_code' => $this->auth['code'],
                 'status' => false]));
             return;
         }
@@ -2443,7 +3338,7 @@ class ControllerExtensionModuleApimodule extends Controller
 
         $listAttributes = [];
 
-        foreach ( $attributes as $key => $value ) {
+        foreach ($attributes as $key => $value) {
             $listAttributes[$value['category']][] = [
                 'attribute_id' => $value['attribute_id'],
                 'attribute' => $value['attribute']
@@ -2488,27 +3383,28 @@ class ControllerExtensionModuleApimodule extends Controller
      *
      *
      */
-    public function deleteImage(){
+    public function deleteImage()
+    {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
-        if(!empty($_REQUEST['product_id'])){
-            if(!empty($_REQUEST['image_id'])){
-                if($_REQUEST['image_id'] == -1){
+        if (!empty($_REQUEST['product_id'])) {
+            if (!empty($_REQUEST['image_id'])) {
+                if ($_REQUEST['image_id'] == -1) {
                     $this->model_extension_module_apimodule->removeProductMainImage($_REQUEST['product_id']);
                     $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'status' => true]));
-                }else{
+                } else {
                     $this->model_extension_module_apimodule->removeProductImageById($_REQUEST['image_id'], $_REQUEST['product_id']);
                     $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'status' => true]));
                 }
-            }else{
+            } else {
                 $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified image id', 'status' => false]));
             }
-        }else{
+        } else {
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -2542,24 +3438,25 @@ class ControllerExtensionModuleApimodule extends Controller
      *
      *
      */
-    public function mainImage(){
+    public function mainImage()
+    {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
-        $error = $this->valid();
+        $error = $this->valid('catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
-        if(!empty($_REQUEST['product_id'])){
-            if(!empty($_REQUEST['product_id'])){
-                if(!empty($_REQUEST['image_id'])){
+        if (!empty($_REQUEST['product_id'])) {
+            if (!empty($_REQUEST['product_id'])) {
+                if (!empty($_REQUEST['image_id'])) {
                     $this->model_extension_module_apimodule->setMainImageByImageId($_REQUEST['image_id'], $_REQUEST['product_id']);
                     $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'status' => true]));
-                }else{
+                } else {
                     $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified image id', 'status' => false]));
                 }
             }
-        }else{
+        } else {
             $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => 'You have not specified ID', 'status' => false]));
         }
     }
@@ -2625,18 +3522,17 @@ class ControllerExtensionModuleApimodule extends Controller
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
-        $error = $this->valid();
+        $error = $this->valid('', 'catalog/product');
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         $this->load->model('extension/module/apimodule');
-        if($_REQUEST['category_id'] == -1){
+        if ($_REQUEST['category_id'] == -1) {
             $categories = $this->model_extension_module_apimodule->getCategories();
-        }else{
+        } else {
             $categories = $this->model_extension_module_apimodule->getCategoriesById($_REQUEST['category_id']);
         }
-
 
         $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'response' => ['categories' => $categories], 'status' => true]));
     }
@@ -2699,7 +3595,7 @@ class ControllerExtensionModuleApimodule extends Controller
 
         $error = $this->valid();
         if ($error != null) {
-            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'status' => false]));
+            $this->response->setOutput(json_encode(['version' => $this->API_VERSION, 'error' => $error, 'error_code' => $this->auth['code'], 'status' => false]));
             return;
         }
         $this->load->model('extension/module/apimodule');
@@ -2710,21 +3606,25 @@ class ControllerExtensionModuleApimodule extends Controller
             'response' => ['stock_statuses' => $categories], 'status' => true]));
     }
 
-    private function calculatePriceProduct($priceOld, $tax_class_id, $currency ){
+    private function calculatePriceProduct($priceOld, $tax_class_id, $currency)
+    {
         $price = $this->currency->format($this->tax->calculate($priceOld, $tax_class_id, $this->config->get('config_tax')), $currency);
         $symbol = $this->currency->getSymbolRight($currency);
-        if ( empty($symbol) || is_null($symbol) )
+        if (empty($symbol)) {
             $symbol = $this->currency->getSymbolLeft($currency);
+        }
         $price = str_replace($symbol, '', $price);
         return $price;
     }
 
-    private function calculatePrice($priceOld, $tax_class_id ){
+    private function calculatePrice($priceOld, $tax_class_id)
+    {
         $price = $this->tax->calculate($priceOld, $tax_class_id, $this->config->get('config_tax'));
         return $price;
     }
 
-    public function getLanguages() {
+    public function getLanguages()
+    {
         header("Access-Control-Allow-Origin: *");
         $this->response->addHeader('Content-Type: application/json');
 
@@ -2732,7 +3632,7 @@ class ControllerExtensionModuleApimodule extends Controller
         if ($error != null) {
             $this->response->setOutput(json_encode([
                 'version' => $this->API_VERSION,
-                'error' => $error,
+                'error' => $error, 'error_code' => $this->auth['code'],
                 'status' => false
             ]));
             return;
@@ -2750,9 +3650,476 @@ class ControllerExtensionModuleApimodule extends Controller
         ));
 
     }
+
+    private function getBaseUrl()
+    {
+        $protocol = 'http' . (empty($_SERVER['HTTPS']) ? '' : 's');
+        if ($protocol == 'http') {
+            $base_url = HTTP_SERVER;
+        } else {
+            $base_url = HTTPS_SERVER;
+        }
+
+        return rtrim($base_url, '/');
+    }
+
+    private function getAccessKey()
+    {
+        // Pinta push backend key: define('PINTA_MOBILE_API_KEY', '...') in config.php; without it push notifications and the device list are off
+        return defined('PINTA_MOBILE_API_KEY') ? (string)PINTA_MOBILE_API_KEY : '';
+    }
+
+    public function sendNotifications($msg_data)
+    {
+        $site_info = $this->getSiteInfo();
+        if (!$site_info) {            return;        }        $site_id = $site_info['site_id'];
+        $get_push_limit = $this->getPushLimit($site_id);
+        $is_limit_exeded = $get_push_limit['isLimitExeded'] ?? true;
+        if (!$devices = $site_info['devices']) {
+            return;
+        }
+
+        if (!$access_token = $this->getAccessToken()) {
+            return;
+        }
+
+        $msg_ios = $this->createMessageIos($msg_data);
+        $msg_android = $this->createMessageAndroid($msg_data);
+
+        if (!$is_limit_exeded) {
+            foreach ($devices as $device) {
+                $fields = ['message' => $device['platform'] == 'ios' ? $msg_ios : $msg_android];
+                $fields['message']['token'] = $device['fcm_token'];
+                $this->sendCurl($fields, $access_token, $site_id);
+            }
+        }
+    }
+
+    private function createMessageIos($msg_data) {
+        return [
+            'notification' => [
+                'title' => $this->getBaseUrl(),
+                'body'=> $msg_data['body']
+            ],
+            'apns' => [
+                'headers' => [
+                    'apns-priority' => '10',
+                ],
+                'payload' => [
+                    'aps' => [
+                        'alert' => [
+                            'title' => $this->getBaseUrl(),
+                            'body'=> $msg_data['body']
+                        ],
+                        'sound' => 'default',
+                        'content-available' => 1,
+                        'mutable-content' => 1,
+                    ],
+                ],
+            ],
+            'data' => [
+                $msg_data['action'] => json_encode($msg_data['data']),
+                'event_type' => $msg_data['action']
+            ]
+        ];
+    }
+
+    private function createMessageAndroid($msg_data) {
+        return [
+            'notification' => [
+                'title' => $this->getBaseUrl(),
+                'body'=> $msg_data['body']
+            ],
+            'android' => [
+                'priority' => 'high',
+            ],
+            'data' => [
+                $msg_data['action'] => json_encode($msg_data['data']),
+                'event_type' => $msg_data['action']
+            ]
+        ];
+    }
+
+    private function getSiteInfo() {
+        if ($this->getAccessKey() === '') {
+            return false;
+        }
+        $url = $this->get_site_info_url . '?url=' . $this->getBaseUrl();
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $result = json_decode($response, true);
+        if ($result['success']) {
+            if (isset($result['data'][0]['devices']) && $result['data'][0]['devices']) {
+                foreach ($result['data'][0]['devices'] as $device) {
+                    $devices[] = [
+                        'fcm_token' => $device['fcmToken'],
+                        'platform' => $device['platform'],
+                    ];
+                }
+            } else {
+                $devices = [];
+            }
+            $site_id = $result['data'][0]['id'] ?? '';
+            $site_token = $result['data'][0]['siteToken'] ?? '';
+            $account_type = $result['data'][0]['accountType'] ?? '';
+            $push_count = $result['data'][0]['pushCount'] ?? 0;
+
+            return compact('devices', 'site_id', 'site_token', 'account_type', 'push_count');
+        }
+
+        return false;
+    }
+
+    private function getAccessToken() {
+        $url = $this->get_access_token_url;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $data = json_decode($response, true);
+        if (isset($data['accessToken']) && $data['accessToken']) {
+            $access_token = $data['accessToken'];
+        } else {
+            $access_token = null;
+        }
+
+        return $access_token;
+    }
+
+    private function sendCurl($fields, $access_token, $site_id)
+    {
+        $project_id = 'pinta-7691f';
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $access_token
+        ];
+
+        $ch = curl_init('https://fcm.googleapis.com/v1/projects/' . $project_id . '/messages:send');
+
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($fields));
+        $response = curl_exec($ch);
+        $result = json_decode($response, true);
+        if (!isset($result['error']) && isset($result['name'])) {
+            $this->incrementPushCount($site_id, 1);
+        }
+        curl_close($ch);
+    }
+
+    private function incrementPushCount($site_id, $push_count)
+    {
+        $url = $this->increment_push_count_url;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode(['id' => $site_id, 'pushCount' => $push_count]));
+        curl_exec($ch);
+        curl_close($ch);
+    }
+
+    private function getPushLimit($site_id)
+    {
+        if ($this->getAccessKey() === '') {
+            return false;
+        }
+        $url = $this->get_push_limit_url . '?id=' . $site_id;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $result = json_decode($response, true);
+        return $result;
+    }
+
+    // ---- AI daily summary ------------------------------------------------
+
+    private function summaryReply($http, $payload)
+    {
+        $this->response->addHeader('Content-Type: application/json');
+        // Contract: always HTTP 200, the app branches on status/error_code ($http is kept for call sites only)
+        $this->response->setOutput(json_encode($payload, JSON_UNESCAPED_UNICODE));
+    }
+
+    private function summaryFail($http, $code, $message)
+    {
+        $this->summaryReply($http, array('version' => $this->API_VERSION, 'status' => false, 'error_code' => $code, 'error' => $message));
+    }
+
+    private function summaryParam($name)
+    {
+        return (isset($_REQUEST[$name]) && is_string($_REQUEST[$name])) ? trim($_REQUEST[$name]) : '';
+    }
+
+    /** Same token table as the other endpoints, but compared strictly (hash_equals; no loose "0e1" == "0e2" matches). */
+    private function summaryAuthorized()
+    {
+        $this->load->model('extension/module/apimodule');
+        $this->auth = $this->model_extension_module_apimodule->authenticateToken($this->summaryParam('token'), '', 'report/statistics');
+        return $this->auth['ok'];
+    }
+
+    /**
+     * @api {post} index.php?route=module/apimodule/dailysummary  AI daily summary
+     * @apiDescription Daily store summary (metrics + 4-6 text bullets). See docs/ai-daily-summary-api.md.
+     * @apiParam {String} token   Mobile API token.
+     * @apiParam {String} [date]  YYYY-MM-DD in the store timezone, default yesterday.
+     * @apiParam {String} [lang]  uk|ru|en.
+     * @apiParam {Number} [store_id] default 0.
+     * @apiParam {Number} [refresh]  1 = bypass cache.
+     */
+    public function dailysummary()
+    {
+        if (!$this->summaryAuthorized()) {
+            return $this->summaryFail($this->auth['http'], $this->auth['code'], $this->auth['error']);
+        }
+        if (!$this->config->get('module_apimodule_summary_status')) {
+            return $this->summaryFail(403, 'feature_disabled', 'AI daily summary is disabled in the module settings.');
+        }
+        $this->load->model('extension/module/apimodule_summary');
+        $m = $this->model_extension_module_apimodule_summary;
+        $store_id = $this->summaryParam('store_id') === '' ? 0 : $this->summaryParam('store_id');
+        if (!ctype_digit((string)$store_id) || ((int)$store_id > 0 && !$this->db->query("SELECT `store_id` FROM `" . DB_PREFIX . "store` WHERE `store_id` = " . (int)$store_id)->num_rows)) {
+            return $this->summaryFail(400, 'bad_store', 'Unknown store_id.');
+        }
+        $date = $this->summaryParam('date') === '' ? $m->yesterday() : $this->summaryParam('date');
+        if (!$m->validDate($date)) {
+            return $this->summaryFail(400, 'bad_date', 'date must be YYYY-MM-DD and not in the future.');
+        }
+        $lang = $this->summaryParam('lang') === '' ? $m->defaultLang() : $m->normalizeLang($this->summaryParam('lang'));
+        if (!$lang) {
+            return $this->summaryFail(400, 'bad_lang', 'lang must be uk, ru or en.');
+        }
+        try {
+            $data = $m->get((int)$store_id, $date, $lang, $this->summaryParam('refresh') === '1');
+        } catch (\Exception $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not build the summary.');
+        } catch (\Throwable $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not build the summary.');
+        }
+        $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'response' => $data));
+    }
+
+    /**
+     * Cron entry point: pre-generates yesterday's summary for each enabled store and sends one push per day.
+     * index.php?route=module/apimodule/summarycron&cron_token=SECRET [&force=1] [&push=0]
+     */
+    public function summarycron()
+    {
+        $secret = (string)$this->config->get('module_apimodule_summary_cron_token');
+        if ($secret === '' || !hash_equals($secret, $this->summaryParam('cron_token'))) {
+            return $this->summaryFail(403, 'forbidden', 'Invalid cron token.');
+        }
+        if (!$this->config->get('module_apimodule_summary_status')) {
+            return $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'skipped' => 'feature_disabled'));
+        }
+        $this->load->model('extension/module/apimodule_summary');
+        $m = $this->model_extension_module_apimodule_summary;
+        $force = $this->summaryParam('force') === '1';
+        $time = (string)$this->config->get('module_apimodule_summary_time');
+        $now = new \DateTime('now', $m->tz());
+        if (!$force && preg_match('/^\d{2}:\d{2}$/', $time) && $now->format('H:i') < $time) {
+            return $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'skipped' => 'too_early', 'summary_time' => $time));
+        }
+        $date = $m->yesterday();
+        $lang = $m->defaultLang();
+        $stores = (array)$this->config->get('module_apimodule_store');
+        if (!$stores) {
+            $stores = array(0);
+        }
+        $results = array();
+        foreach ($stores as $store_id) {
+            $store_id = (int)$store_id;
+            $r = array('store_id' => $store_id, 'date' => $date, 'lang' => $lang);
+            try {
+                $pushed = $m->isPushed($store_id, $date, $lang);
+                if (!$force && $pushed) {
+                    $r['result'] = 'already_done';
+                } else {
+                    $data = $m->get($store_id, $date, $lang, $force);
+                    $r['result'] = 'generated';
+                    $r['source'] = $data['text']['source'];
+                    if (!$pushed && $this->summaryParam('push') !== '0') { // at most one push per store/date/lang, even with force=1
+                        $this->sendNotifications(array(
+                            'action' => 'daily_summary',
+                            'body' => $data['text']['bullets'][0],
+                            'data' => array('date' => $date, 'store_id' => $store_id, 'lang' => $lang, 'site_url' => $this->getBaseUrl())
+                        ));
+                        $m->markPushed($store_id, $date, $lang);
+                        $r['push'] = 'attempted';
+                    }
+                }
+            } catch (\Exception $e) {
+                $r['result'] = 'error';
+            } catch (\Throwable $e) {
+                $r['result'] = 'error';
+            }
+            $results[] = $r;
+        }
+        $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'results' => $results));
+    }
+
+    // ---- Scan lookup -----------------------------------------------------
+
+    /**
+     * @api {post} index.php?route=extension/module/apimodule/scan  Scan lookup
+     * @apiDescription Find products / orders by a scanned code (SKU, model, EAN / UPC / ISBN, order number). See docs/mobile-scan-api.md.
+     * @apiParam {String} token   Mobile API token.
+     * @apiParam {String} code    1..64 characters: letters, digits, space and . _ - / # : +
+     * @apiParam {String} [type]  auto|sku|ean|upc|isbn|order, default auto.
+     */
+    public function scan()
+    {
+        // products need the "access" permission for catalog/product, orders for sale/order; the user may hold either
+        $can_products = $this->valid('', 'catalog/product') === null;
+        if (!$can_products && $this->auth['code'] !== 'forbidden') {
+            return $this->summaryFail($this->auth['http'], $this->auth['code'], $this->auth['error']);
+        }
+        $can_orders = $this->valid('', 'sale/order') === null;
+        if (!$can_orders && $this->auth['code'] !== 'forbidden') {
+            return $this->summaryFail($this->auth['http'], $this->auth['code'], $this->auth['error']);
+        }
+        if (!$can_products && !$can_orders) {
+            return $this->summaryFail(403, 'forbidden', 'You have no permission to view products or orders.');
+        }
+        $this->load->model('extension/module/apimodule_scan');
+        $m = $this->model_extension_module_apimodule_scan;
+        $type = $this->summaryParam('type') === '' ? 'auto' : strtolower($this->summaryParam('type'));
+        try {
+            $res = $m->lookup($this->summaryParam('code'), $type, $can_products, $can_orders);
+        } catch (\Exception $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not look the code up.');
+        } catch (\Throwable $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not look the code up.');
+        }
+        if (!$res['ok']) {
+            return $this->summaryFail(400, $res['code'], $res['error']);
+        }
+        $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'response' => array(
+            'code' => $this->summaryParam('code'), 'type' => $type, 'count' => count($res['items']), 'items' => $res['items']
+        )));
+    }
+
+    // ---- Low stock -------------------------------------------------------
+
+    /**
+     * @api {post} index.php?route=extension/module/apimodule/lowstock  Low stock
+     * @apiDescription Products (and tracked option values) with quantity at or below the configured threshold. See docs/mobile-low-stock-api.md.
+     * @apiParam {String} token   Mobile API token.
+     * @apiParam {Number} [page]  1-based, default 1.
+     * @apiParam {Number} [limit] 1..100, default 20.
+     * @apiParam {String} [sort]  asc|desc by quantity, default asc.
+     * @apiParam {Number} [store_id] only products of this store; 0/omitted = all.
+     */
+    public function lowstock()
+    {
+        if ($this->valid('', 'catalog/product') !== null) {
+            return $this->summaryFail($this->auth['http'], $this->auth['code'], $this->auth['error']);
+        }
+        $this->load->model('extension/module/apimodule_lowstock');
+        $m = $this->model_extension_module_apimodule_lowstock;
+        if (!$m->enabled()) {
+            return $this->summaryFail(403, 'feature_disabled', 'Low stock is disabled in the module settings.');
+        }
+        $page = $this->summaryParam('page') === '' ? '1' : $this->summaryParam('page');
+        if (!ctype_digit($page) || strlen($page) > 9 || (int)$page < 1) {
+            return $this->summaryFail(400, 'bad_page', 'page must be a whole number of at least 1.');
+        }
+        $limit = $this->summaryParam('limit') === '' ? '20' : $this->summaryParam('limit');
+        if (!ctype_digit($limit) || ltrim($limit, '0') === '') {
+            return $this->summaryFail(400, 'bad_limit', 'limit must be a whole number from 1 to 100.');
+        }
+        $sort = $this->summaryParam('sort') === '' ? 'asc' : $this->summaryParam('sort');
+        if ($sort !== 'asc' && $sort !== 'desc') {
+            return $this->summaryFail(400, 'bad_sort', 'sort must be asc or desc.');
+        }
+        $store_id = $this->summaryParam('store_id') === '' ? '0' : $this->summaryParam('store_id');
+        if (!ctype_digit($store_id) || strlen($store_id) > 9) {
+            return $this->summaryFail(400, 'bad_store_id', 'store_id must be a whole number.');
+        }
+        if ((int)$store_id > 0 && !$this->db->query("SELECT `store_id` FROM `" . DB_PREFIX . "store` WHERE `store_id` = " . (int)$store_id)->num_rows) {
+            return $this->summaryFail(400, 'bad_store', 'Unknown store_id.');
+        }
+        $limit = strlen($limit) > 9 ? 100 : min(100, (int)$limit); // anything bigger than 100 is clamped
+        try {
+            $list = $m->getList((int)$page, $limit, $sort === 'desc', (int)$store_id);
+        } catch (\Exception $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not read the stock.');
+        } catch (\Throwable $e) {
+            return $this->summaryFail(500, 'internal_error', 'Could not read the stock.');
+        }
+        $this->summaryReply(200, array('version' => $this->API_VERSION, 'status' => true, 'response' => array(
+            'threshold' => $m->threshold(), 'total' => $list['total'], 'page' => (int)$page, 'limit' => $limit, 'items' => $list['items']
+        )));
+    }
+
+    // catalog/model/checkout/order/addOrderHistory/after: any order history can move stock (and restock on cancel)
+    public function afterOrderStock(&$route = '', &$args = array(), &$output = null)
+    {
+        if (empty($args[0])) {
+            return;
+        }
+        $this->load->model('extension/module/apimodule_lowstock');
+        $m = $this->model_extension_module_apimodule_lowstock;
+        $this->lowStockPush($m, $m->orderProductIds((int)$args[0]));
+    }
+
+
+    /** Pushes the items a stock check just claimed. Never throws and never prints: it runs inside checkout / product save. */
+    private function lowStockPush($m, $ids)
+    {
+        ob_start();
+        try {
+            if ($m->enabled()) {
+                foreach ($m->claim($ids) as $item) {
+                    $this->sendNotifications($m->message($item, $this->getBaseUrl()));
+                }
+            }
+        } catch (\Exception $e) {
+            $this->log->write('apimodule low stock: ' . $e->getMessage());
+        } catch (\Throwable $e) {
+            $this->log->write('apimodule low stock: ' . $e->getMessage());
+        }
+        ob_end_clean();
+    }
 }
-
-
-
-
-

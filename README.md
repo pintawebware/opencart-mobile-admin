@@ -1,7 +1,11 @@
-﻿OPENCART-MOBILE-ADMIN 
+OPENCART-MOBILE-ADMIN 
 =====================
 Opencart extension for 1.5 and higher, contains API for managing store from smartphone.
 View and process orders, push-notification of new orders, quick access to clients of your store. 
+### Security fix (December 2026, module 2.10.1)
+The code in this repository was replaced with the current fixed module (2.10.1). The 2019 code had a SQL injection in `login` (an API token without the password), unauthenticated endpoints, unsafe image upload and unauthenticated device-token endpoints. Update the module on every store: use the archives in this repository (1.5, 2.0-2.2, 2.3, 3.0). API tokens issued by the old module stop working once; the mobile app asks for a new login. The OpenCart 1.5 build gets only security fixes.
+Push notifications and the device list need the Pinta push backend key: add `define('PINTA_MOBILE_API_KEY', '<key from Pinta>');` to both `config.php` and `admin/config.php`; without it the API works and push is switched off.
+
 ***
 
 ###  Installation
