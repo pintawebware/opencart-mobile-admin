@@ -1,31 +1,90 @@
 <modification>
   <id>Apimodule</id>
-  <version>1.0.0</version>
+  <version>2.10.1</version>
   <vqmver>1.0.9</vqmver>
-  <author>Pinta</author>
+  <author>Pinta Web Ware</author>
  
-  <file name="catalog/model/checkout/order.php">
-    <operation>
-     
-      <search position="after"><![CDATA[
-        $template->data['vouchers'] = array();
-      ]]></search>
-         
-      <add><![CDATA[
-        $this->load->model('module/apimodule');
-        $this->model_module_apimodule->sendNotifications($order_id);
-      ]]></add>
-         
-    </operation>
-  </file>
-  <file path="admin/controller/user/user.php">
-        <operation error="skip">
-            <search ><![CDATA[$this->model_user_user->deleteUser($user_id);]]></search>
-            <add position="before"><![CDATA[
-                $sql = "DELETE FROM `" . DB_PREFIX . "user_token_mob_api`  WHERE user_id = '". $user_id."'";
-                $query = $this->db->query($sql);
-                $sql = "DELETE FROM `" . DB_PREFIX . "user_device_mob_api` WHERE user_id = ". $user_id;
-                $query = $this->db->query($sql); ]]></add>
-        </operation>
-    </file>
+	<file name="catalog/model/checkout/order.php">
+		<operation>
+	
+			<search position="after"><![CDATA[
+				if ($order_info && !$order_info['order_status_id']) {
+			]]></search>
+				
+			<add><![CDATA[
+			// apimodule
+			if (!$order_info['order_status'] && $order_info['date_added'] == $order_info['date_modified']) {
+			include_once(DIR_APPLICATION . 'controller/module/apimodule.php');
+			$apimodule = new ControllerModuleApimodule($this->registry);
+			$apimodule->sendNotifications([
+					'action' => 'place_new_order',
+					'order_info' => $order_info
+				]);
+			}
+			// apimodule
+			]]></add>
+			
+		</operation>
+	</file>
+	<file name="admin/controller/sale/order.php">
+		<operation>
+		
+			<search position="after"><![CDATA[
+				$this->model_sale_order->addOrderHistory($this->request->get['order_id'], $this->request->post);
+			]]></search>
+			
+			<add><![CDATA[
+				// apimodule
+				include_once(DIR_APPLICATION . 'controller/module/apimodule.php');
+				$apimodule = new ControllerModuleApimodule($this->registry);
+				$apimodule->sendNotifications([
+					'action' => 'order_status_changed',
+					'order_id' => $this->request->get['order_id']
+				]);
+				// apimodule]]></add>
+			
+		</operation>
+	</file>
+	<file name="catalog/model/account/customer.php">
+		<operation>
+		
+			<search position="after"><![CDATA[
+				$customer_id = $this->db->getLastId();
+			]]></search>
+			
+			<add><![CDATA[
+		// apimodule
+		include_once(DIR_APPLICATION . 'controller/module/apimodule.php');
+		$apimodule = new ControllerModuleApimodule($this->registry);
+		$apimodule->sendNotifications([
+			'action' => 'new_customer',
+			'customer_id' => $customer_id,
+			'customer_firstname' => $data['firstname'],
+			'customer_lastname' => $data['lastname']
+		]);
+		// apimodule]]></add>
+			
+		</operation>
+	</file>
+	<file name="catalog/model/catalog/review.php">
+		<operation>
+		
+			<search position="after"><![CDATA[
+				$this->db->query("INSERT INTO " . DB_PREFIX . "review SET author = '" . $this->db->escape($data['name']) . "', customer_id = '" . (int)$this->customer->getId() . "', product_id = '" . (int)$product_id . "', text = '" . $this->db->escape($data['text']) . "', rating = '" . (int)$data['rating'] . "', date_added = NOW()");
+			]]></search>
+			
+			<add><![CDATA[
+		// apimodule
+		include_once(DIR_APPLICATION . 'controller/module/apimodule.php');
+		$apimodule = new ControllerModuleApimodule($this->registry);
+		$apimodule->sendNotifications([
+			'action' => 'new_review',
+			'product_id' => $product_id,
+			'rewiew_data' => $data
+		]);
+		// apimodule
+			]]></add>
+			
+		</operation>
+	</file>
 </modification>

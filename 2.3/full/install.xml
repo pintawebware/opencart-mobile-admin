@@ -1,78 +1,78 @@
 <modification>
-    <name>Check update apimodule</name>
-	<version>2.0</version>
-	<link>https://opencartapp.pro</link>
-	<author>Pinta</author>
-	<code>apimodule_ocmod</code>
-    <file path="admin/controller/common/dashboard.php">
+    <name>Pinta apimodule</name>
+    <version>2.10.1</version>
+    <link>https://pinta.pro</link>
+    <author>Pinta Web Ware</author>
+    <code>apimodule_ocmod</code>
+    <file path="system/engine/action.php">
         <operation error="skip">
-            <search ><![CDATA[// Check install directory exists]]></search>
-            <add position="before"><![CDATA[
-
-
-        $v = substr(VERSION,0,3);
-        if($v == '2.3'){
-            $version = $this->load->controller('extension/module/apimodule/checkVersion');
-        }else{
-            $version = $this->load->controller('module/apimodule/checkVersion');
+            <search ><![CDATA[public function __construct($route) {]]></search>
+            <add position="after"><![CDATA[
+        // apimodule
+        $route = preg_replace('/^module\/apimodule\//', 'extension/module/apimodule/', $route);
+        // apimodule
+    ]]></add>
+        </operation>
+    </file>
+    <file path="catalog/model/checkout/order.php">
+        <operation error="skip">
+            <search ><![CDATA[if ($order_info) {]]></search>
+            <add position="after"><![CDATA[
+            // apimodule
+            if (!$order_info['order_status'] && $order_info['date_added'] == $order_info['date_modified']) {
+                $this->load->controller('extension/module/apimodule/sendNotifications', [
+                    'action' => 'place_new_order',
+                    'order_info' => $order_info
+                ]);
+                $is_new_order = true;
+            } else {
+                $is_new_order = false;
+            }
+            // apimodule
+    ]]></add>
+        </operation>
+        <operation error="skip">
+            <search ><![CDATA[$this->db->query("INSERT INTO " . DB_PREFIX . "order_history SET order_id = '" . (int)$order_id . "', order_status_id = '" . (int)$order_status_id . "', notify = '" . (int)$notify . "', comment = '" . $this->db->escape($comment) . "', date_added = NOW()");]]></search>
+            <add position="after"><![CDATA[
+            // apimodule
+            if (!$is_new_order && $order_status_id) {
+                $this->load->controller('extension/module/apimodule/sendNotifications', [
+                    'action' => 'order_status_changed',
+                    'order_id' => $order_id
+                ]);
+            }
+            // apimodule]]></add>
+        </operation>
+    </file>
+    <file path="catalog/model/account/customer.php">
+        <operation error="skip">
+            <search ><![CDATA[$customer_id = $this->db->getLastId();]]></search>
+            <add position="after"><![CDATA[
+        // apimodule
+        if ($customer_id) {
+            $this->load->controller('extension/module/apimodule/sendNotifications', [
+                'action' => 'new_customer',
+                'customer_id' => $customer_id,
+                'customer_firstname' => $data['firstname'],
+                'customer_lastname' => $data['lastname']
+            ]);
         }
-
-        if ($this->API_VERSION <(float)$version) {
-			$data['update_module'] = "Обновите модуль OPENCART-MOBILE-ADMIN до версии ".$version." или скачайте по ссылке <a target='_blanc' href='https://github.com/pintawebware/opencart-mobile-admin'>скачать </a>";
-		} else {
-			$data['update_module'] = '';
-		}
-        ]]></add>
+        // apimodule]]></add>
         </operation>
     </file>
-	<file path="admin/view/template/common/dashboard.tpl">
-		<operation error="skip">
-			<search ><![CDATA[<?php if ($error_install) { ?>]]></search>
-			<add position="before"><![CDATA[
-  <?php if ($update_module) { ?>
-    <div class="alert alert-danger"><i class="fa fa-exclamation-circle"></i> <?php echo $update_module; ?>
-      <button type="button" class="close" data-dismiss="alert">&times;</button>
-    </div>
-    <?php } ?>
-]]></add>
-		</operation>
-    </file>
-    <file path="admin/controller/user/user.php">
+    <file path="catalog/model/catalog/review.php">
         <operation error="skip">
-            <search ><![CDATA[$this->model_user_user->deleteUser($user_id);]]></search>
-            <add position="before"><![CDATA[
-                $sql = "DELETE FROM `" . DB_PREFIX . "user_token_mob_api`  WHERE user_id = '". $user_id."'";
-                $query = $this->db->query($sql);
-                $sql = "DELETE FROM `" . DB_PREFIX . "user_device_mob_api` WHERE user_id = ". $user_id;
-                $query = $this->db->query($sql); ]]></add>
-        </operation>
-    </file>
-
-    <file path="catalog/controller/extension/payment/cod.php">
-        <operation error="skip">
-            <search ><![CDATA[ $this->model_checkout_order->addOrderHistory($this->session->data['order_id'], $this->config->get('cod_order_status_id')); ]]></search>
+            <search ><![CDATA[$review_id = $this->db->getLastId();]]></search>
             <add position="after"><![CDATA[
-                
-                $this->load->model('module/apimodule');
-                $this->model_module_apimodule->sendNotifications( $this->session->data['order_id'] );
-
-                ]]>
-            </add>
+        // apimodule
+        if ($review_id) {
+            $this->load->controller('extension/module/apimodule/sendNotifications', [
+                'action' => 'new_review',
+                'product_id' => $product_id,
+                'rewiew_data' => $data
+            ]);
+        }
+        // apimodule]]></add>
         </operation>
     </file>
-
-     <file path="catalog/controller/extension/payment/bank_transfer.php">
-        <operation error="skip">
-            <search ><![CDATA[ $this->model_checkout_order->addOrderHistory($this->session->data['order_id'], $this->config->get('bank_transfer_order_status_id'), $comment, true); ]]>
-            </search>
-            <add position="after"><![CDATA[
-                
-                $this->load->model('module/apimodule');
-                $this->model_module_apimodule->sendNotifications( $this->session->data['order_id'] );
-
-                ]]>
-            </add>
-        </operation>
-    </file>
-
 </modification>

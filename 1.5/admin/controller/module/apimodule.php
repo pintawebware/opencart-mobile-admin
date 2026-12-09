@@ -7,6 +7,12 @@ class ControllerModuleApimodule extends Controller {
     private $API_VERSION = 0;
     private $OPENCART_VERSION = 0;
 
+    private $get_site_info_url = 'https://check.pinta.com.ua/api/site';
+    private $device_url = 'https://check.pinta.com.ua/api/device';
+    private $get_access_token_url = 'https://check.pinta.com.ua/api/auth';
+    private $increment_push_count_url = 'https://check.pinta.com.ua/api/site/push';
+    private $get_push_limit_url = 'https://check.pinta.com.ua/api/site/push';
+
     public function __construct( $registry ) {
         parent::__construct( $registry );
         $api = new ModelModuleApimodule($this->registry);
@@ -17,25 +23,28 @@ class ControllerModuleApimodule extends Controller {
     public function checkVersion(){
         $return = false;
 
-        $curl_handle = curl_init();
-        curl_setopt($curl_handle, CURLOPT_URL,'https://opencartapp.pro/app/index.php?opencart_version='.$this->OPENCART_VERSION);
-        curl_setopt($curl_handle, CURLOPT_CONNECTTIMEOUT, 2);
-        curl_setopt($curl_handle, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($curl_handle, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 5.1; rv:31.0) Gecko/20100101 Firefox/31.0');
-        $json = curl_exec($curl_handle);
-        curl_close($curl_handle);
-        $version = json_decode($json,1);
+        //$curl_handle = curl_init();
+        //curl_setopt($curl_handle, CURLOPT_URL,'https://opencartapp.pro/app/index.php?opencart_version='.$this->OPENCART_VERSION);
+        //curl_setopt($curl_handle, CURLOPT_CONNECTTIMEOUT, 2);
+        //curl_setopt($curl_handle, CURLOPT_RETURNTRANSFER, 1);
+        //curl_setopt($curl_handle, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 5.1; rv:31.0) Gecko/20100101 Firefox/31.0');
+        //$json = curl_exec($curl_handle);
+        //curl_close($curl_handle);
+        //$version = json_decode($json,1);
 
-        if($this->API_VERSION <(float)$version['version']){
-            $return = $version['version'];
-        }
+        //if($this->API_VERSION <(float)$version['version']){
+        //    $return = $version['version'];
+        //}
         return $return;
     }
 
     public function index() {
-        $this->load->language('module/apimodule');
+        $this->data = $this->load->language('module/apimodule');
 
-        $this->document->setTitle($this->language->get('heading_title'));
+        $this->document->setTitle(strip_tags($this->language->get('heading_title')));
+        $this->document->addStyle('/admin/view/stylesheet/apimodule/module-apimodule.css');
+        $this->document->addStyle('/admin/view/stylesheet/apimodule/bootstrap.css');
+        $this->document->addScript('/admin/view/javascript/module-apimodule.js');
 
         $this->load->model('setting/setting');
 
@@ -47,22 +56,6 @@ class ControllerModuleApimodule extends Controller {
 
             $this->redirect($this->url->link('extension/module', 'token=' . $this->session->data['token'], 'SSL'));
         }
-
-
-
-        $this->data['heading_title'] = $this->language->get('heading_title');
-
-        $this->data['text_edit'] = $this->language->get('text_edit');
-        $this->data['text_enabled'] = $this->language->get('text_enabled');
-        $this->data['text_disabled'] = $this->language->get('text_disabled');
-
-        $this->data['entry_status'] = $this->language->get('entry_status');
-        $this->data['entry_store'] = $this->language->get('entry_store');
-        $this->data['text_default'] = $this->language->get('text_default');
-
-        $this->data['button_save'] = $this->language->get('button_save');
-        $this->data['button_cancel'] = $this->language->get('button_cancel');
-        $this->data['button_update'] = $this->language->get('button_update');
 
         if (isset($this->error['warning'])) {
             $this->data['error_warning'] = $this->error['warning'];
@@ -90,10 +83,11 @@ class ControllerModuleApimodule extends Controller {
             'separator' => ' :: '
         );
 
-
         $this->data['action'] = $this->url->link('module/apimodule', 'token=' . $this->session->data['token'], 'SSL');
 
         $this->data['cancel'] = $this->url->link('extension/module', 'token=' . $this->session->data['token'], 'SSL');
+
+        $this->data['delete_action'] = $this->url->link('module/apimodule/deleteDevice', 'token=' . $this->session->data['token'], 'SSL');
 
         if (isset($this->request->post['apimodule_status'])) {
             $this->data['apimodule_status'] = $this->request->post['apimodule_status'];
@@ -101,25 +95,25 @@ class ControllerModuleApimodule extends Controller {
             $this->data['apimodule_status'] = $this->config->get('apimodule_status');
         }
 
-        $this->load->model('setting/store');
-        $this->data['stores'] = $this->model_setting_store->getStores();
+        $this->data['stores'] = $this->getStores();
+
+        $site_info = $this->getSiteInfo();
+        $this->data['devices'] = isset($site_info['devices']) ? $site_info['devices'] : [];
+        $this->data['site_id'] = isset($site_info['site_id']) ? $site_info['site_id'] : '';
+        $get_push_limit = $this->getPushLimit($this->data['site_id']);
+        $is_limit_exeded = isset($get_push_limit['isLimitExeded']) ? $get_push_limit['isLimitExeded'] : false;
+
         if (isset($this->request->post['apimodule_store'])) {
             $this->data['apimodule_store'] = $this->request->post['apimodule_store'];
         } else {
-            if ( is_null($this->config->get('apimodule_store')) ) {
-                $this->data['apimodule_store'] = array(0);
-            } else {
-                $this->data['apimodule_store'] = $this->config->get('apimodule_store');
-            }
+            $this->data['apimodule_store'] = $this->config->get('apimodule_store');
         }
 
         if (!extension_loaded('zip')) {
             $this->data['ext'] = "not installed zip extension for update";
-        }else{
+        } else {
             $this->data['ext'] = "";
         }
-
-
 
         if (isset($this->session->data['error'])) {
             $this->data['error'] = $this->session->data['error'];
@@ -127,6 +121,9 @@ class ControllerModuleApimodule extends Controller {
             unset($this->session->data['error']);
         } else {
             $this->data['error'] = '';
+        }
+        if ($is_limit_exeded) {
+            $this->data['error'] = $this->language->get('error_push_limit');
         }
 
         $this->load->model('design/layout');
@@ -139,10 +136,77 @@ class ControllerModuleApimodule extends Controller {
             'common/footer'
         );
 
+        $this->data['image_spinner_src'] = 'view/image/apimodule/spinner.gif';
+        $this->data['image_trash_src'] = 'view/image/apimodule/trash-can-regular.svg';
+
         $this->data['version'] = $version = $this->checkVersion();
         $this->data['update'] = $this->url->link('extension/module/apimodule/update&v='.$version, 'token=' . $this->session->data['token'], 'SSL');
 
         $this->response->setOutput($this->render());
+    }
+
+    private function getStores()
+    {
+        $this->load->model('setting/store');
+
+        $data_stores = [];
+
+		$data_stores[] = [
+			'store_id' => 0,
+			'name'     => $this->config->get('config_name') . ' (' . $this->language->get('text_default') . ')',
+			'url'      => $this->config->get('config_secure') ? HTTPS_CATALOG : HTTP_CATALOG,
+        ];
+
+		$store_results = $this->model_setting_store->getStores();
+
+		foreach ($store_results as $result) {
+			$data_stores[] = [
+				'store_id' => $result['store_id'],
+				'name'     => $result['name'],
+				'url'      => $result['url'],
+            ];
+		}
+
+        return $data_stores;
+    }
+
+    private function getApiAccessKey()
+    {
+        // Pinta push backend key: define('PINTA_MOBILE_API_KEY', '...') in config.php; without it push notifications and the device list are off
+        return defined('PINTA_MOBILE_API_KEY') ? (string)PINTA_MOBILE_API_KEY : '';
+    }
+
+    public function deleteDevice()
+    {
+        if ($this->getApiAccessKey() === '') {
+            exit(json_encode(['status' => 'error']));
+        }
+        if (!$this->user->hasPermission('modify', 'module/apimodule')) {
+            exit(json_encode(['status' => 'error']));
+        }
+        $device_id = $this->request->post['device_id'];
+        $site_id = $this->request->post['site_id'];
+        $url = $this->device_url . '?' . http_build_query(array('deviceId' => $device_id, 'siteId' => $site_id));
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getApiAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'DELETE');
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+        $result = json_decode($response, true);
+
+        if (isset($result['success']) && $result['success'] == true) {
+            exit(json_encode(['status' => 'success']));
+        }
+
+        exit(json_encode(['status' => 'error']));
     }
 
     protected function validate() {
@@ -162,6 +226,10 @@ class ControllerModuleApimodule extends Controller {
 
     public function update() {
 
+        if (!$this->user->hasPermission('modify', 'module/apimodule') || !$this->user->hasPermission('modify', 'extension/installer') || !isset($_GET['v']) || !preg_match('/^[0-9.]+$/D', $_GET['v'])) {
+            $this->error['warning'] = "Not version";
+            return $this->error;
+        }
         if(isset($_GET['v'])) {
             //apimobile1.8.ocmod.zip
             $this->fileName = "apimobile" . $_GET['v'] .".ocmod.zip";
@@ -197,12 +265,20 @@ class ControllerModuleApimodule extends Controller {
 
     public function install() {
 
-        $this->db->query("CREATE TABLE IF NOT EXISTS " . DB_PREFIX."user_token_mob_api (id INT NOT NULL PRIMARY KEY AUTO_INCREMENT, user_id INT NOT NULL, token VARCHAR(32) NOT NULL )");
-        $this->db->query("CREATE TABLE IF NOT EXISTS " . DB_PREFIX."user_device_mob_api (id INT NOT NULL PRIMARY KEY AUTO_INCREMENT, user_id INT NOT NULL, device_token VARCHAR(500) , os_type VARCHAR(20))");
+        $this->db->query("CREATE TABLE IF NOT EXISTS " . DB_PREFIX."user_token_mob_api (id INT NOT NULL PRIMARY KEY AUTO_INCREMENT, user_id INT NOT NULL, token VARCHAR(32) NOT NULL, expires_at DATETIME NULL, pw_fp CHAR(64) NULL )");
+        // $this->db->query("CREATE TABLE IF NOT EXISTS " . DB_PREFIX."user_device_mob_api (id INT NOT NULL PRIMARY KEY AUTO_INCREMENT, user_id INT NOT NULL, device_token VARCHAR(500) , os_type VARCHAR(20))");
 
         $this->load->model('setting/setting');
         $this->model_setting_setting->editSetting('apimodule', ['apimodule_store' => ['0']]);
 
+    }
+
+        public function uninstall()
+    {
+        $this->load->model('setting/setting');
+        $this->model_setting_setting->deleteSetting('apimodule');
+        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX."user_token_mob_api`");
+        $this->db->query("DROP TABLE IF EXISTS `" . DB_PREFIX . "mob_api_login_attempts`");
     }
 
     private function installPatch() {
@@ -240,7 +316,7 @@ class ControllerModuleApimodule extends Controller {
 
             if ($zip->open($file)) {
                 $zip->extractTo(DIR_UPLOAD . str_replace(array('../', '..\\', '..'), '', $this->path ));
-                //	echo DIR_UPLOAD . str_replace(array('../', '..\\', '..'), '', $this->path );
+                //echo DIR_UPLOAD . str_replace(array('../', '..\\', '..'), '', $this->path );
 
                 $zip->close();
             } else {
@@ -610,5 +686,251 @@ class ControllerModuleApimodule extends Controller {
 
             $json['success'] = $this->language->get('text_clear');
         }
+    }
+
+    private function getBaseUrl()
+    {
+        $protocol = 'http' . (empty($_SERVER['HTTPS']) ? '' : 's');
+        if ($protocol == 'http') {
+            $base_url = HTTP_CATALOG;
+        } else {
+            $base_url = HTTPS_CATALOG;    
+        }
+
+        return rtrim($base_url, '/');
+    }
+
+    public function sendNotifications($data) 
+    {
+        $site_info = $this->getSiteInfo();
+        if (!$site_info) {            return;        }        $site_id = $site_info['site_id'];
+        $get_push_limit = $this->getPushLimit($site_id);
+        $is_limit_exeded = isset($get_push_limit['isLimitExeded']) ? $get_push_limit['isLimitExeded'] : true;
+        if (!$devices = $site_info['devices']) {
+            return;
+        }
+
+        if (!$access_token = $this->getAccessToken()) {
+            return;
+        }
+
+        $this->load->model('sale/order');
+        $order = $this->model_sale_order->getOrder($data['order_id']);
+        $body = $this->getOrderStatusNameFromOrderStatusId($order['order_status_id'])['name'];
+
+        $data_field = [
+            'order_id' => $data['order_id'],
+            'order_status_id' => $body,
+            'site_url' => $this->getBaseUrl()
+        ];
+
+        $msg_data = [
+            'action' => $data['action'],
+            'body' => $body,
+            'data' => $data_field
+        ];
+
+        $msg_ios = $this->createMessageIos($msg_data);
+        $msg_android = $this->createMessageAndroid($msg_data);
+
+        if (!$is_limit_exeded) {
+            foreach ($devices as $device) {
+                $fields = ['message' => $device['device_platform'] == 'ios' ? $msg_ios : $msg_android];
+                $fields['message']['token'] = $device['device_token'];
+                $this->sendCurl($fields, $access_token, $site_id);
+            }
+        }
+    }
+
+    private function createMessageIos($msg_data) {
+        return [
+            'notification' => [
+                'title' => $this->getBaseUrl(),
+                'body'=> $msg_data['body']
+            ],
+            'apns' => [
+                'headers' => [
+                    'apns-priority' => '10',
+                ],
+                'payload' => [
+                    'aps' => [
+                        'alert' => [
+                          'title' => $this->getBaseUrl(),
+                          'body'=> $msg_data['body']
+                        ],
+                        'sound' => 'default',
+                        'content-available' => 1,
+                        'mutable-content' => 1,
+                    ],
+                ],
+            ],   
+            'data' => [
+                $msg_data['action'] => json_encode($msg_data['data']),
+                'event_type' => $msg_data['action']
+            ]
+        ];
+    }
+
+    private function createMessageAndroid($msg_data) {
+        return [
+            'notification' => [
+                'title' => $this->getBaseUrl(),
+                'body'=> $msg_data['body']
+            ],
+            'android' => [
+                'priority' => 'high',
+            ],
+            'data' => [
+                $msg_data['action'] => json_encode($msg_data['data']),
+                'event_type' => $msg_data['action']
+            ]
+        ];
+    }
+
+    private function getSiteInfo() {
+        if ($this->getApiAccessKey() === '') {
+            return false;
+        }
+        $url = $this->get_site_info_url . '?url=' . $this->getBaseUrl();
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getApiAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $result = json_decode($response, true);
+
+        if ($result['success']) {
+            if (isset($result['data'][0]['devices']) && $result['data'][0]['devices']) {
+                $server_time_zone = new DateTimeZone(date_default_timezone_get());
+                foreach ($result['data'][0]['devices'] as $device) {
+                    $created_at = new DateTime($device['createdAt'], new DateTimeZone('UTC'));
+                    $created_at->setTimezone($server_time_zone);
+                    $created_at_formatted = $created_at->format('d.m.Y H:i:s');
+                    $devices[] = [
+                        'device_id' => $device['deviceId'],
+                        'device_model' => $device['deviceName'],
+                        'device_token' => $device['fcmToken'],
+                        'device_platform' => $device['platform'],
+                        'created_at' => $created_at_formatted
+                    ];
+                }
+            } else {
+                $devices = [];
+            }
+            $site_id = isset($result['data'][0]['id']) ? $result['data'][0]['id'] : '';
+            $site_token = isset($result['data'][0]['siteToken']) ? $result['data'][0]['siteToken'] : '';
+            $account_type = isset($result['data'][0]['accountType']) ? $result['data'][0]['accountType'] : '';
+            $push_count = isset($result['data'][0]['pushCount']) ? $result['data'][0]['pushCount'] : 0;
+
+            return compact('devices', 'site_id', 'site_token', 'account_type', 'push_count');
+        }
+
+        return false;
+    }
+
+
+    private function getAccessToken() {
+        $url = $this->get_access_token_url;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getApiAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $data = json_decode($response, true);
+        if (isset($data['accessToken']) && $data['accessToken']) {
+            $access_token = $data['accessToken'];
+        } else {
+            $access_token = null;   
+        }
+
+        return $access_token;
+    }
+
+    private function sendCurl($fields, $access_token, $site_id)
+    {
+        $project_id = 'pinta-7691f';
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $access_token
+        ];
+    
+        $ch = curl_init('https://fcm.googleapis.com/v1/projects/' . $project_id . '/messages:send');
+    
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($fields));
+        $response = curl_exec($ch);
+        $result = json_decode($response, true);
+        if (!isset($result['error']) && isset($result['name'])) {
+            $this->incrementPushCount($site_id, 1);
+        }
+        curl_close($ch);
+    }
+
+    private function incrementPushCount($site_id, $push_count)
+    {
+        $url = $this->increment_push_count_url;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getApiAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode(['id' => $site_id, 'pushCount' => $push_count]));
+        curl_exec($ch);
+        curl_close($ch);
+    }
+
+    private function getPushLimit($site_id)
+    {
+        if ($this->getApiAccessKey() === '') {
+            return false;
+        }
+        $url = $this->get_push_limit_url . '?id=' . $site_id;
+
+        $headers = [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $this->getApiAccessKey()
+        ];
+
+        $ch = curl_init();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        $response = curl_exec($ch);
+        curl_close($ch);
+
+        $result = json_decode($response, true);
+        return $result;
+    }
+
+    private function getOrderStatusNameFromOrderStatusId($order_status_id) {
+        $query = $this->db->query("SELECT * FROM " . DB_PREFIX . "order_status WHERE order_status_id = '" . (int)$order_status_id . "' AND language_id = '" . (int)$this->config->get('config_language_id') . "'");
+
+        return $query->rows[0];
     }
 }
