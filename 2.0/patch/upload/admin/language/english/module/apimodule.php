@@ -1,5 +1,5 @@
 <?php
-$_['heading_title']    = '<img style="height:45px;" src="view/image/apimodule/icon.png"/> Mobile Admin <span style="font-size:12px; color:#999">[2.10.1] by <a href="" style="font-size:1em; color:#999" target="_blank">Pinta Webware</a></span>';
+$_['heading_title']    = '<img style="height:45px;" src="view/image/apimodule/icon.png"/> Mobile Admin <span style="font-size:12px; color:#999">[2.10.2] by <a href="" style="font-size:1em; color:#999" target="_blank">Pinta Webware</a></span>';
 
 // Text
 $_['text_default']     = 'Default';

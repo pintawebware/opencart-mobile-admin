@@ -429,7 +429,7 @@ class ControllerModuleApimodule extends Controller {
         return defined('PINTA_MOBILE_API_KEY') ? (string)PINTA_MOBILE_API_KEY : '';
     }
 
-    const MODULE_VERSION = '2.10.1';
+    const MODULE_VERSION = '2.10.2';
     const PAIRING_TTL = 600; // seconds a pairing code stays valid
 
     /** Idempotent: connection columns on the token table and the one-time pairing code table. */
