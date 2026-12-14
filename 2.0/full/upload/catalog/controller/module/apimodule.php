@@ -16,6 +16,7 @@ class ControllerModuleApimodule extends Controller
     }
     public function __construct( $registry ) {
         parent::__construct( $registry );
+        $this->removeOldFiles();
         $this->load->model('setting/setting');
 
         $this->load->model('module/apimodule');
@@ -31,6 +32,27 @@ class ControllerModuleApimodule extends Controller
         }
 
     }
+
+    // Files that a 2016 build kept in a module/apimodule/ folder. The extension
+    // installer never deletes files, so they stay after an upgrade.
+    // A file is removed only if it holds that build's class.
+    private function removeOldFiles()
+    {
+        $files = array(
+            'controller/module/apimodule/apimodule.php' => 'ControllerModuleApimoduleApimodule',
+            'model/module/apimodule/apimodule.php' => 'ModelModuleApimoduleApimodule'
+        );
+
+        foreach ($files as $file => $class) {
+            $path = DIR_APPLICATION . $file;
+
+            if (is_file($path) && strpos(file_get_contents($path), 'class ' . $class) !== false) {
+                @unlink($path);
+                @rmdir(dirname($path));
+            }
+        }
+    }
+
 
 
     /**

@@ -16,6 +16,7 @@ class ControllerExtensionModuleApimodule extends Controller
     }
     public function __construct( $registry ) {
         parent::__construct( $registry );
+        $this->removeOldFiles();
         $this->load->model('setting/setting');
 
         $this->load->model('extension/module/apimodule');
@@ -31,6 +32,38 @@ class ControllerExtensionModuleApimodule extends Controller
         }
 
     }
+
+    // Older versions kept the model at catalog/model/module/apimodule.php. The
+    // extension installer never deletes files, so it stays after an upgrade,
+    // and while it exists OpenCart 2.3's compatibility event sends every call
+    // to this module's model there: the API fails with "Could not load model".
+    // Removed only if it holds the old class and nothing still calls it.
+    private function removeOldFiles()
+    {
+        $path = DIR_APPLICATION . 'model/module/apimodule.php';
+
+        if (is_file($path) && strpos(file_get_contents($path), 'class ModelModuleApimodule') !== false && $this->oldModelUnused()) {
+            @unlink($path);
+        }
+    }
+
+    // Old modifications call the old model when an order is confirmed. It is
+    // unused once Modifications > Refresh has built the cache from this
+    // version's install.xml and no modification calls it.
+    private function oldModelUnused()
+    {
+        $action = DIR_MODIFICATION . 'system/engine/action.php';
+
+        if (!is_file($action) || strpos(file_get_contents($action), "'extension/module/apimodule/'") === false) {
+            return false;
+        }
+
+        // "_" matches either quote, so no escaping is needed
+        $query = $this->db->query("SELECT COUNT(*) AS total FROM `" . DB_PREFIX . "modification` WHERE xml LIKE '%model(_module/apimodule_)%'");
+
+        return empty($query->row['total']);
+    }
+
 
 
     /**
